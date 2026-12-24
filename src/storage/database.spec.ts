@@ -4,7 +4,9 @@ import {
   createDatabase,
   defineDatabase,
   type DatabaseDefinition,
-  type StoreRecordMap,
+  type IndexesOf,
+  type StoresOf,
+  type WriteEvent,
 } from './index.js';
 
 interface PersonRecord {
@@ -18,41 +20,57 @@ interface NoteRecord {
   text: string;
 }
 
-type TestStores = {
-  people: PersonRecord;
-  notes: NoteRecord;
-};
-
 function databaseName(): string {
   return `local-first-storage-test-${crypto.randomUUID()}`;
 }
 
-function defineTestDatabase(
-  name: string,
-  extra: Partial<DatabaseDefinition<TestStores>> = {},
-): DatabaseDefinition<TestStores> {
-  return defineDatabase<TestStores>({
+function parseNote(value: unknown): NoteRecord {
+  const record = value as NoteRecord;
+  if (typeof record.text !== 'string') {
+    throw new Error('Invalid note record');
+  }
+  return record;
+}
+
+function defineTestDatabase(name: string) {
+  return defineDatabase({
     name,
     version: 1,
     stores: {
       people: {
         keyPath: 'id',
         indexes: [{ name: 'by_group', keyPath: 'group' }],
+        parse: (value) => value as PersonRecord,
+        validate: (value) => value as PersonRecord,
       },
       notes: {
         keyPath: 'id',
-        parse: (value) => {
-          const record = value as NoteRecord;
-          if (typeof record.text !== 'string') {
-            throw new Error('Invalid note record');
-          }
-          return record;
-        },
+        parse: parseNote,
+        validate: parseNote,
       },
     },
-    ...extra,
   });
 }
+
+type TestSchemas = ReturnType<typeof defineTestDatabase> extends DatabaseDefinition<
+  infer Schemas
+>
+  ? Schemas
+  : never;
+type TestStores = StoresOf<TestSchemas>;
+type TestIndexes = IndexesOf<TestSchemas>;
+
+const validIndex: TestIndexes['people'] = 'by_group';
+// @ts-expect-error unknown index name
+const invalidIndex: TestIndexes['people'] = 'missing';
+const personRecord: TestStores['people'] = {
+  id: 'p1',
+  name: 'Cole',
+  group: 'a',
+};
+void validIndex;
+void invalidIndex;
+void personRecord;
 
 describe('IndexedDbDatabase', () => {
   it('stores records, queries indexes, and parses reads with store codecs', async () => {
@@ -106,6 +124,127 @@ describe('IndexedDbDatabase', () => {
     await database.read(['people'], (stores) => stores.people.getAll());
 
     expect(onWrite).toHaveBeenCalledOnce();
+    expect(onWrite).toHaveBeenCalledWith({
+      stores: ['people'],
+      origin: 'local',
+    });
+  });
+
+  it('emits write events with stores and origin and supports suppression', async () => {
+    const events: WriteEvent[] = [];
+    const database = createDatabase(defineTestDatabase(databaseName()));
+    const unsubscribe = database.onWrite((event) => events.push(event));
+
+    await database.write(['people'], (stores) =>
+      stores.people.put({ id: 'p1', name: 'Cole', group: 'a' }),
+    );
+    await database.write(
+      ['people', 'notes'],
+      async ({ people, notes }) => {
+        await people.put({ id: 'p2', name: 'Sam', group: 'b' });
+        await notes.put({ id: 'n1', text: 'hello' });
+      },
+      { origin: 'remote' },
+    );
+    await database.write(
+      ['people'],
+      (stores) => stores.people.put({ id: 'p3', name: 'Ada', group: 'b' }),
+      { notify: false },
+    );
+    await database.replaceStores(
+      ['notes'],
+      { notes: [] },
+      { origin: 'remote' },
+    );
+
+    expect(events).toEqual([
+      { stores: ['people'], origin: 'local' },
+      { stores: ['people', 'notes'], origin: 'remote' },
+      { stores: ['notes'], origin: 'remote' },
+    ]);
+
+    unsubscribe();
+    await database.write(['people'], (stores) =>
+      stores.people.put({ id: 'p4', name: 'Lin', group: 'c' }),
+    );
+    expect(events).toHaveLength(3);
+  });
+
+  it('isolates write listener failures', async () => {
+    const database = createDatabase(defineTestDatabase(databaseName()), {
+      onWrite: () => {
+        throw new Error('listener failure');
+      },
+    });
+    const sibling = vi.fn();
+    database.onWrite(sibling);
+
+    await expect(
+      database.write(['people'], (stores) =>
+        stores.people.put({ id: 'p1', name: 'Cole', group: 'a' }),
+      ),
+    ).resolves.toBeDefined();
+    expect(sibling).toHaveBeenCalledOnce();
+  });
+
+  it('validates writes through the write codec', async () => {
+    const database = createDatabase(defineTestDatabase(databaseName()));
+    const onWrite = vi.fn();
+    database.onWrite(onWrite);
+
+    await expect(
+      database.write(['notes'], (stores) =>
+        stores.notes.put({ id: 'n1', text: 123 } as unknown as NoteRecord),
+      ),
+    ).rejects.toThrow('Invalid note record');
+    expect(
+      await database.read(['notes'], (stores) => stores.notes.getAll()),
+    ).toEqual([]);
+    expect(onWrite).not.toHaveBeenCalled();
+
+    await database.write(['notes'], (stores) =>
+      stores.notes.add({ id: 'n2', text: 'hello' }),
+    );
+    expect(
+      await database.read(['notes'], (stores) => stores.notes.getAll()),
+    ).toEqual([{ id: 'n2', text: 'hello' }]);
+  });
+
+  it('deletes by key range and lists keys', async () => {
+    const database = createDatabase(defineTestDatabase(databaseName()));
+
+    await database.write(['people'], async ({ people }) => {
+      await people.put({ id: 'p1', name: 'Cole', group: 'a' });
+      await people.put({ id: 'p2', name: 'Sam', group: 'b' });
+      await people.put({ id: 'p3', name: 'Ada', group: 'b' });
+    });
+
+    expect(
+      await database.read(['people'], (stores) => stores.people.getAllKeys()),
+    ).toEqual(['p1', 'p2', 'p3']);
+    expect(
+      await database.read(['people'], (stores) =>
+        stores.people.getAllKeys(IDBKeyRange.only('p2')),
+      ),
+    ).toEqual(['p2']);
+
+    await database.write(['people'], (stores) =>
+      stores.people.delete(IDBKeyRange.bound('p1', 'p2')),
+    );
+    expect(
+      await database.read(['people'], (stores) => stores.people.getAllKeys()),
+    ).toEqual(['p3']);
+  });
+
+  it('rejects work that awaits unrelated async work after the transaction ends', async () => {
+    const database = createDatabase(defineTestDatabase(databaseName()));
+
+    await expect(
+      database.write(['people'], async (stores) => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await stores.people.put({ id: 'p1', name: 'Cole', group: 'a' });
+      }),
+    ).rejects.toThrow('transaction is no longer active');
   });
 
   it('provides a monotonic clock and uuids', () => {
@@ -162,15 +301,19 @@ describe('IndexedDbDatabase', () => {
 
     let upgradeOldVersion: number | null = null;
     let upgradeNewVersion: number | null = null;
-    const definition = defineDatabase<TestStores>({
+    const definition = defineDatabase({
       name,
       version: 2,
       stores: {
         people: {
           keyPath: 'id',
           indexes: [{ name: 'by_group', keyPath: 'group' }],
+          parse: (value) => value as PersonRecord,
         },
-        notes: { keyPath: 'id' },
+        notes: {
+          keyPath: 'id',
+          parse: parseNote,
+        },
       },
       upgrade({ oldVersion, newVersion }) {
         upgradeOldVersion = oldVersion;
@@ -228,15 +371,16 @@ describe('IndexedDbDatabase', () => {
     });
 
     const conflicting = createDatabase(
-      defineDatabase<TestStores>({
+      defineDatabase({
         name,
         version: 2,
         stores: {
           people: {
             keyPath: 'id',
             indexes: [{ name: 'by_group', keyPath: 'group' }],
+            parse: (value) => value as PersonRecord,
           },
-          notes: { keyPath: 'id' },
+          notes: { keyPath: 'id', parse: parseNote },
         },
       }),
     );
@@ -246,15 +390,16 @@ describe('IndexedDbDatabase', () => {
     ).rejects.toThrow('does not match its definition');
 
     const migrated = createDatabase(
-      defineDatabase<TestStores>({
+      defineDatabase({
         name,
         version: 3,
         stores: {
           people: {
             keyPath: 'id',
             indexes: [{ name: 'by_group', keyPath: 'group' }],
+            parse: (value) => value as PersonRecord,
           },
-          notes: { keyPath: 'id' },
+          notes: { keyPath: 'id', parse: parseNote },
         },
         upgrade({ transaction }) {
           transaction.objectStore('people').deleteIndex('by_group');

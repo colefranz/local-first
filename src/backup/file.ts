@@ -1,6 +1,5 @@
+import { BackupError } from './errors.js';
 import type { SnapshotReader, SnapshotWriter } from './types.js';
-
-export const DEFAULT_INVALID_JSON_MESSAGE = 'This file is not valid JSON.';
 
 export type SaveTextFile = (
   filename: string,
@@ -27,7 +26,8 @@ export function downloadTextFile(
 }
 
 export interface FileReaderOptions {
-  readonly invalidJsonMessage?: string;
+  readonly invalidJsonMessage: string;
+  readonly readErrorMessage: string;
   readonly carriesSecrets: boolean;
 }
 
@@ -35,18 +35,22 @@ export function createFileSnapshotReader(
   file: { text(): Promise<string> },
   options: FileReaderOptions,
 ): SnapshotReader {
-  const invalidJsonMessage =
-    options.invalidJsonMessage ?? DEFAULT_INVALID_JSON_MESSAGE;
-
   return {
     carriesSecrets: options.carriesSecrets,
 
     async readRaw() {
-      const text = await file.text();
+      let text: string;
+      try {
+        text = await file.text();
+      } catch (cause) {
+        throw new BackupError('file-read', options.readErrorMessage, { cause });
+      }
       try {
         return JSON.parse(text) as unknown;
-      } catch {
-        throw new Error(invalidJsonMessage);
+      } catch (cause) {
+        throw new BackupError('invalid-json', options.invalidJsonMessage, {
+          cause,
+        });
       }
     },
   };
@@ -57,6 +61,7 @@ export interface FileWriterOptions<T = unknown> {
   readonly mimeType?: string;
   readonly save?: SaveTextFile;
   readonly stringify?: (snapshot: T) => string;
+  readonly writeErrorMessage: string;
   readonly carriesSecrets: boolean;
 }
 
@@ -68,6 +73,7 @@ export function createFileSnapshotWriter<T = unknown>(
     mimeType = 'application/json',
     save = downloadTextFile,
     stringify = (snapshot: T) => JSON.stringify(snapshot, null, 2),
+    writeErrorMessage,
     carriesSecrets,
   } = options;
 
@@ -75,7 +81,11 @@ export function createFileSnapshotWriter<T = unknown>(
     carriesSecrets,
 
     async writeRaw(snapshot) {
-      save(filename, mimeType, stringify(snapshot));
+      try {
+        save(filename, mimeType, stringify(snapshot));
+      } catch (cause) {
+        throw new BackupError('file-write', writeErrorMessage, { cause });
+      }
     },
   };
 }

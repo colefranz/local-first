@@ -26,9 +26,7 @@ Define app records and their codecs in the app, then describe the physical schem
 ```ts
 import { defineDatabase } from '@branz/local-first/storage';
 
-type AppStores = { items: ItemRecord };
-
-const definition = defineDatabase<AppStores>({
+const definition = defineDatabase({
   name: 'my-app',
   version: 1,
   stores: {
@@ -36,6 +34,7 @@ const definition = defineDatabase<AppStores>({
       keyPath: 'id',
       indexes: [{ name: 'by_updated', keyPath: 'updatedAt' }],
       parse: (value) => itemSchema.parse(value),
+      validate: (value) => itemSchema.parse(value),
     },
   },
 });
@@ -44,8 +43,9 @@ const definition = defineDatabase<AppStores>({
 Reference: `apps/web/src/core/storage/indexed-db/database.ts`.
 
 - Store names, key paths, indexes, and versions are the app's physical data contract.
-- `parse` is optional; supply a Zod `schema.parse` (or any parser) to validate records on read. Parse failures reject the transaction.
-- Wrap `new IndexedDbDatabase(definition, options)` in an app factory (twig.log: `createAppDatabase`) so tests can override `databaseName`, `now`, `createId`, and `onWrite`.
+- `defineDatabase` infers record types from `parse`/`validate` return types and index names from the `indexes` arrays. `getByIndex`/`getAllByIndex` reject unknown index names at compile time.
+- `parse` is optional; supply a Zod `schema.parse` (or any parser) to validate records on read. `validate` is optional; supply a parser to validate/normalize records before `add`, `put`, and `replaceStores`. Parse failures reject the transaction.
+- Wrap `createDatabase(definition, options)` in an app factory (twig.log: `createAppDatabase`) so tests can override `databaseName`, `now`, `createId`, and `onWrite`.
 - `upgrade` runs after missing stores/indexes are auto-created and receives `{ database, transaction, oldVersion, newVersion, stores }` for custom migrations. After `upgrade`, the declared schema is validated; changing an existing store's key path, auto-increment flag, or index definition requires explicit delete/recreate migration logic in `upgrade`, otherwise the upgrade aborts with a schema conflict error.
 
 ### App-owned ports and store wrappers
@@ -64,11 +64,12 @@ await database.write(['items'], async (stores) => {
 });
 ```
 
-- `read(stores, work)` and `write(stores, work)` each run one IndexedDB transaction. Request only the stores you use.
-- Store handles: `get`, `getAll`, `getByIndex`, `getAllByIndex`, `add`, `put`, `delete`, `clear`, `count`.
-- Index range queries accept `IDBKeyRange` (twig.log uses `IDBKeyRange.bound` for person/date ranges).
-- Keep callbacks free of unrelated async work; IndexedDB transactions end when their requests complete.
-- `onWrite` fires once after a committed write, never for reads or rolled-back writes.
+- `read(stores, work)` and `write(stores, work, options?)` each run one IndexedDB transaction. Request only the stores you use.
+- `write` options: `origin: 'local' | 'remote'` (default `'local'`) and `notify: false` to suppress write notifications. `replaceStores` accepts the same options.
+- Store handles: `get`, `getAll`, `getAllKeys`, `getByIndex`, `getAllByIndex`, `add`, `put`, `delete`, `clear`, `count`.
+- Index range queries and `delete` accept `IDBKeyRange` (twig.log uses `IDBKeyRange.bound` for person/date ranges).
+- Keep callbacks free of unrelated async work; IndexedDB transactions end when their requests complete. Awaiting timers/network work can auto-commit the transaction; the package rejects with a clear error if a request runs on an inactive transaction.
+- `onWrite` fires once after a committed write with `{ stores, origin }`, never for reads or rolled-back writes. Subscribe with the constructor option or `database.onWrite(listener)`; listener failures are isolated.
 - `database.clock` gives `now`, monotonic `nextTimestamp`, and `createId`; inject `now`/`createId` for deterministic tests.
 - Compose stores in `createStorageFromDatabase` and expose `createIndexedDbStorage` for tests/adapters (twig.log: `core/storage/indexed-db/storage.ts`).
 
@@ -93,7 +94,7 @@ Create one runtime per app (twig.log: `lib/storage/indexed-db/indexed-db-storage
 3. Build the app `Snapshot` module over `{ storage }`.
 4. Assemble the app-facing adapter/facade.
 
-Pass `onWrite` into the database/runtime when local writes must notify another subsystem (twig.log: `SyncProvider` wires it to `syncEngine.markDirty()`).
+Pass `onWrite` into the database/runtime when local writes must notify another subsystem (twig.log: `SyncProvider` wires it to `syncEngine.markDirty()` only when `event.origin === 'local'`).
 
 `StorageProvider` (twig.log: `lib/storage/storage-context.tsx`):
 
@@ -139,11 +140,12 @@ Session decision: the package intentionally has no merge helper. Reconciliation 
 Keep app prefix/messages/capability in the app and delegate mechanics:
 
 - `core/transports/transfer-code.ts`: `createTransferCodec({ prefix, invalidMessage })`.
-- `core/transports/clipboard.ts`: `createClipboardTransport({ codec, clipboard, readError, emptyError, carriesSecrets: true })`.
-- `core/transports/file.ts`: `createFileSnapshotReader(file, { invalidJsonMessage, carriesSecrets: true })` and `createFileSnapshotWriter({ filename, save, carriesSecrets: true })`; `carriesSecrets` is required.
+- `core/transports/clipboard.ts`: `createClipboardTransport({ codec, clipboard, readError, emptyError, unavailableError, writeError, carriesSecrets: true })`.
+- `core/transports/file.ts`: `createFileSnapshotReader(file, { invalidJsonMessage, readErrorMessage, carriesSecrets: true })` and `createFileSnapshotWriter({ filename, save, writeErrorMessage, carriesSecrets: true })`; `carriesSecrets` is required.
 - `core/transports/types.ts`: app-specific typing, e.g. `SnapshotWriter = RawSnapshotWriter<StorageSnapshot>`.
 - `GistRawTransport`/fetch/auth remain app-owned and declare `carriesSecrets: false` (`core/transports/gist.ts`).
 - Package `downloadTextFile` is reused by backup export and twig.log's Trends CSV export.
+- Transport failures throw `BackupError` with a typed `reason` and the app-supplied message. Map `reason` to app error codes/messages instead of matching message strings; use `isBackupError` or `instanceof BackupError`. The package supplies no default user-facing messages.
 
 ### Restore UI flow
 
@@ -162,8 +164,8 @@ Twig.log sync is orchestration only and lives outside the package:
 
 - `core/sync/sync-engine.ts`: schedule/debounce/online retry, dirty generation, connection metadata, remote newer check.
 - It calls the app Snapshot module for export/validate/reconcile/equal/key policy/apply and a raw transport for bytes.
-- `onWrite` -> `markDirty()`; remote apply sets an `applyingRemote` guard so the resulting internal write does not mark dirty.
-- User restores use `dirty: true`; remote applies use `dirty: false` to avoid upload loops.
+- `onWrite` -> `markDirty()` only for `origin === 'local'`; remote applies write with `origin: 'remote'`, so no `applyingRemote` guard is needed.
+- User restores use `dirty: true` (local write); remote applies use `dirty: false` (remote write) to avoid upload loops.
 - Connection settings/token use package settings adapters; GitHub API/auth stay app-owned.
 - Reference: `core/sync/*`, `lib/sync/*`, `SyncProvider`.
 

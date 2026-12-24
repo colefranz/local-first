@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BackupError,
   createClipboardTransport,
   createFileSnapshotReader,
   createFileSnapshotWriter,
   createSnapshotEvents,
   createTransferCodec,
   downloadTextFile,
+  isBackupError,
 } from './index.js';
 
 describe('transfer codec', () => {
@@ -28,12 +30,25 @@ describe('transfer codec', () => {
   });
 
   it('rejects text that is not a valid transfer code', async () => {
-    await expect(codec.decode('nothing to see here')).rejects.toThrow(
-      'Invalid test code.',
+    const wrongPrefix = await codec.decode('nothing to see here').catch(
+      (error: unknown) => error,
     );
-    await expect(codec.decode('test1.AAAA')).rejects.toThrow(
-      'Invalid test code.',
+    expect(wrongPrefix).toBeInstanceOf(BackupError);
+    expect(wrongPrefix).toMatchObject({
+      reason: 'invalid-transfer-code',
+      message: 'Invalid test code.',
+    });
+
+    const malformed = await codec.decode('test1.AAAA').catch(
+      (error: unknown) => error,
     );
+    expect(malformed).toBeInstanceOf(BackupError);
+    expect(malformed).toMatchObject({
+      reason: 'invalid-transfer-code',
+      message: 'Invalid test code.',
+    });
+    expect(isBackupError(malformed)).toBe(true);
+    expect((malformed as BackupError).cause).toBeDefined();
   });
 });
 
@@ -43,17 +58,50 @@ describe('file transport', () => {
   it('parses JSON files and reports invalid JSON', async () => {
     const valid = createFileSnapshotReader(
       { text: async () => JSON.stringify(snapshot) },
-      { carriesSecrets: true },
+      {
+        invalidJsonMessage: 'Bad JSON.',
+        readErrorMessage: 'Bad read.',
+        carriesSecrets: true,
+      },
     );
     expect(valid.carriesSecrets).toBe(true);
     await expect(valid.readRaw()).resolves.toEqual(snapshot);
 
     const invalid = createFileSnapshotReader(
       { text: async () => '{' },
-      { invalidJsonMessage: 'Bad file.', carriesSecrets: false },
+      {
+        invalidJsonMessage: 'Bad file.',
+        readErrorMessage: 'Bad read.',
+        carriesSecrets: false,
+      },
     );
     expect(invalid.carriesSecrets).toBe(false);
-    await expect(invalid.readRaw()).rejects.toThrow('Bad file.');
+    await expect(invalid.readRaw()).rejects.toMatchObject({
+      reason: 'invalid-json',
+      message: 'Bad file.',
+    });
+  });
+
+  it('wraps file read failures with a cause', async () => {
+    const cause = new Error('blocked');
+    const reader = createFileSnapshotReader(
+      {
+        text: async () => {
+          throw cause;
+        },
+      },
+      {
+        invalidJsonMessage: 'Bad JSON.',
+        readErrorMessage: 'Could not read.',
+        carriesSecrets: true,
+      },
+    );
+
+    await expect(reader.readRaw()).rejects.toMatchObject({
+      reason: 'file-read',
+      message: 'Could not read.',
+      cause,
+    });
   });
 
   it('writes pretty JSON through the supplied save function', async () => {
@@ -61,6 +109,7 @@ describe('file transport', () => {
     const writer = createFileSnapshotWriter({
       filename: 'backup.json',
       save,
+      writeErrorMessage: 'Could not save.',
       carriesSecrets: true,
     });
 
@@ -72,6 +121,24 @@ describe('file transport', () => {
       'application/json',
       JSON.stringify(snapshot, null, 2),
     );
+  });
+
+  it('wraps save failures with a cause', async () => {
+    const cause = new Error('disk full');
+    const writer = createFileSnapshotWriter({
+      filename: 'backup.json',
+      save: () => {
+        throw cause;
+      },
+      writeErrorMessage: 'Could not save.',
+      carriesSecrets: true,
+    });
+
+    await expect(writer.writeRaw(snapshot)).rejects.toMatchObject({
+      reason: 'file-write',
+      message: 'Could not save.',
+      cause,
+    });
   });
 
   it('defers object URL revocation when downloading text', () => {
@@ -111,13 +178,23 @@ describe('file transport', () => {
 });
 
 describe('clipboard transport', () => {
-  const codec = createTransferCodec({ prefix: 'test1.' });
+  const codec = createTransferCodec({
+    prefix: 'test1.',
+    invalidMessage: 'Invalid test code.',
+  });
+  const messages = {
+    readError: 'Read blocked.',
+    emptyError: 'Nothing copied.',
+    unavailableError: 'No clipboard here.',
+    writeError: 'Write blocked.',
+  };
 
   it('reads and writes transfer codes through the clipboard', async () => {
     let text = '';
     const transport = createClipboardTransport({
       codec,
       carriesSecrets: true,
+      ...messages,
       clipboard: {
         readText: async () => text,
         writeText: async (value) => {
@@ -133,31 +210,57 @@ describe('clipboard transport', () => {
     await expect(transport.readRaw()).resolves.toEqual(snapshot);
   });
 
-  it('reports clipboard read and empty errors', async () => {
+  it('reports clipboard read, empty, and write errors with reasons', async () => {
+    const readCause = new Error('denied');
     const failing = createClipboardTransport({
       codec,
       carriesSecrets: false,
-      readError: 'Read blocked.',
+      ...messages,
       clipboard: {
         readText: async () => {
-          throw new Error('denied');
+          throw readCause;
         },
         writeText: async () => undefined,
       },
     });
     expect(failing.carriesSecrets).toBe(false);
-    await expect(failing.readRaw()).rejects.toThrow('Read blocked.');
+    await expect(failing.readRaw()).rejects.toMatchObject({
+      reason: 'clipboard-read',
+      message: 'Read blocked.',
+      cause: readCause,
+    });
 
     const empty = createClipboardTransport({
       codec,
       carriesSecrets: true,
-      emptyError: 'Nothing copied.',
+      ...messages,
       clipboard: {
         readText: async () => '   ',
         writeText: async () => undefined,
       },
     });
-    await expect(empty.readRaw()).rejects.toThrow('Nothing copied.');
+    await expect(empty.readRaw()).rejects.toMatchObject({
+      reason: 'clipboard-empty',
+      message: 'Nothing copied.',
+    });
+
+    const writeCause = new Error('denied');
+    const writeFailing = createClipboardTransport({
+      codec,
+      carriesSecrets: true,
+      ...messages,
+      clipboard: {
+        readText: async () => '',
+        writeText: async () => {
+          throw writeCause;
+        },
+      },
+    });
+    await expect(writeFailing.writeRaw({})).rejects.toMatchObject({
+      reason: 'clipboard-write',
+      message: 'Write blocked.',
+      cause: writeCause,
+    });
   });
 
   it('preserves the unavailable error when clipboard access is missing', async () => {
@@ -166,13 +269,17 @@ describe('clipboard transport', () => {
       const transport = createClipboardTransport({
         codec,
         carriesSecrets: true,
-        unavailableError: 'No clipboard here.',
+        ...messages,
       });
 
-      await expect(transport.readRaw()).rejects.toThrow('No clipboard here.');
-      await expect(transport.writeRaw({})).rejects.toThrow(
-        'No clipboard here.',
-      );
+      await expect(transport.readRaw()).rejects.toMatchObject({
+        reason: 'clipboard-unavailable',
+        message: 'No clipboard here.',
+      });
+      await expect(transport.writeRaw({})).rejects.toMatchObject({
+        reason: 'clipboard-unavailable',
+        message: 'No clipboard here.',
+      });
     } finally {
       vi.unstubAllGlobals();
     }

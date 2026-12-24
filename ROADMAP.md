@@ -34,22 +34,22 @@ Status: first pass complete (`0.1.0`, commit `83162ca`). Consumed by twig.log an
 
 ## 3. Typed errors
 
-- [ ] Replace generic string-only errors with typed errors/reasons for transfer codes, clipboard, and file operations.
-- [ ] Let apps supply all user-facing messages rather than matching package message strings.
-- [ ] Add causes/reasons so apps can render their own errors without parsing strings.
-- [ ] Audit package defaults: `INTEGRATION.md` says error messages belong to apps, but the package currently exports generic English messages.
+- [x] Replace generic string-only errors with typed errors/reasons for transfer codes, clipboard, and file operations.
+- [x] Let apps supply all user-facing messages rather than matching package message strings.
+- [x] Add causes/reasons so apps can render their own errors without parsing strings.
+- [x] Audit package defaults: `INTEGRATION.md` says error messages belong to apps, but the package currently exports generic English messages.
 
 ## 4. Storage API hardening
 
-- [ ] Type index names from the database definition so `getByIndex`/`getAllByIndex` reject unknown indexes at compile time.
-- [ ] Support `IDBKeyRange` in `delete` and consider `getAllKeys`/cursor or raw transaction escape hatches.
-- [ ] Add write validation support or a clear write codec path; today `parse` only validates reads and apps duplicate validation before `put`/`add`.
-- [ ] Redesign write notifications:
-  - [ ] Include store names and/or allow transaction origin (`local`/`remote`).
-  - [ ] Allow writes to suppress `onWrite` explicitly.
-  - [ ] Remove need for twig.log's `applyingRemote` guard and boilerplate's parallel `write-notifier.ts`.
-- [ ] Review handle/type ergonomics (`ObjectStoreHandle`, `StoreHandles`, `defineDatabase` vs `createDatabase`) to reduce casts in consumers.
-- [ ] Keep transaction callbacks free of unrelated async work; document/guard the IndexedDB auto-commit constraint.
+- [x] Type index names from the database definition so `getByIndex`/`getAllByIndex` reject unknown indexes at compile time.
+- [x] Support `IDBKeyRange` in `delete` and consider `getAllKeys`/cursor or raw transaction escape hatches.
+- [x] Add write validation support or a clear write codec path; today `parse` only validates reads and apps duplicate validation before `put`/`add`.
+- [x] Redesign write notifications:
+  - [x] Include store names and/or allow transaction origin (`local`/`remote`).
+  - [x] Allow writes to suppress `onWrite` explicitly.
+  - [x] Remove need for twig.log's `applyingRemote` guard and boilerplate's parallel `write-notifier.ts`.
+- [x] Review handle/type ergonomics (`ObjectStoreHandle`, `StoreHandles`, `defineDatabase` vs `createDatabase`) to reduce casts in consumers.
+- [x] Keep transaction callbacks free of unrelated async work; document/guard the IndexedDB auto-commit constraint.
 
 ## 5. Settings
 

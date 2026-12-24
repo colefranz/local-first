@@ -2,76 +2,115 @@ import { createClock, type Clock, type ClockOptions } from './clock.js';
 
 export type StoreRecordMap = Record<string, unknown>;
 
-export interface IndexSchema {
-  readonly name: string;
+export interface IndexSchema<Name extends string = string> {
+  readonly name: Name;
   readonly keyPath: string | readonly string[];
   readonly unique?: boolean;
   readonly multiEntry?: boolean;
 }
 
-export interface StoreSchema<T = unknown> {
+export interface StoreSchema<T = unknown, IndexName extends string = string> {
   readonly keyPath: string | readonly string[];
   readonly autoIncrement?: boolean;
-  readonly indexes?: readonly IndexSchema[];
+  readonly indexes?: readonly IndexSchema<IndexName>[];
   readonly parse?: (value: unknown) => T;
+  readonly validate?: (value: unknown) => T;
 }
 
-export interface DatabaseDefinition<Stores extends StoreRecordMap> {
+export type StoreSchemas = Record<string, StoreSchema<unknown, string>>;
+
+export type StoreRecordOf<Schema> =
+  Schema extends StoreSchema<infer T, string> ? T : never;
+
+export type StoreIndexNames<Schema> =
+  Schema extends { readonly indexes?: readonly { readonly name: infer Name }[] }
+    ? Extract<Name, string>
+    : never;
+
+export type StoresOf<Schemas extends StoreSchemas> = {
+  readonly [K in keyof Schemas]: StoreRecordOf<Schemas[K]>;
+};
+
+export type IndexesOf<Schemas extends StoreSchemas> = {
+  readonly [K in keyof Schemas]: StoreIndexNames<Schemas[K]>;
+};
+
+export type StoreNames<Schemas extends StoreSchemas> = keyof Schemas & string;
+
+export type SchemasOf<Definition> =
+  Definition extends DatabaseDefinition<infer Schemas> ? Schemas : never;
+
+export interface DatabaseDefinition<Schemas extends StoreSchemas> {
   readonly name: string;
   readonly version: number;
-  readonly stores: {
-    readonly [K in keyof Stores]: StoreSchema<Stores[K]>;
-  };
-  readonly upgrade?: (context: UpgradeContext<Stores>) => void;
+  readonly stores: Schemas;
+  readonly upgrade?: (context: UpgradeContext<Schemas>) => void;
 }
 
-export interface UpgradeContext<Stores extends StoreRecordMap> {
+export interface UpgradeContext<Schemas extends StoreSchemas> {
   readonly database: IDBDatabase;
   readonly transaction: IDBTransaction;
   readonly oldVersion: number;
   readonly newVersion: number;
-  readonly stores: StoreHandles<Stores, keyof Stores>;
+  readonly stores: StoreHandles<Schemas, StoreNames<Schemas>>;
 }
 
-export interface IndexedDbDatabaseOptions extends ClockOptions {
-  readonly onWrite?: () => void;
+export type WriteOrigin = 'local' | 'remote';
+
+export interface WriteEvent<StoreName extends string = string> {
+  readonly stores: readonly StoreName[];
+  readonly origin: WriteOrigin;
 }
 
-export interface ObjectStoreHandle<T> {
+export interface WriteOptions {
+  readonly origin?: WriteOrigin;
+  readonly notify?: boolean;
+}
+
+export interface IndexedDbDatabaseOptions<StoreName extends string = string>
+  extends ClockOptions {
+  readonly onWrite?: (event: WriteEvent<StoreName>) => void;
+}
+
+export interface ObjectStoreHandle<T, IndexName extends string = string> {
   get(key: IDBValidKey): Promise<T | null>;
   getAll(query?: IDBValidKey | IDBKeyRange | null): Promise<T[]>;
+  getAllKeys(query?: IDBValidKey | IDBKeyRange | null): Promise<IDBValidKey[]>;
   getByIndex(
-    indexName: string,
+    indexName: IndexName,
     query: IDBValidKey | IDBKeyRange,
   ): Promise<T | null>;
   getAllByIndex(
-    indexName: string,
+    indexName: IndexName,
     query?: IDBValidKey | IDBKeyRange | null,
   ): Promise<T[]>;
   add(value: T): Promise<IDBValidKey>;
   put(value: T): Promise<IDBValidKey>;
-  delete(key: IDBValidKey): Promise<void>;
+  delete(key: IDBValidKey | IDBKeyRange): Promise<void>;
   clear(): Promise<void>;
   count(query?: IDBValidKey | IDBKeyRange | null): Promise<number>;
 }
 
 export type StoreHandles<
-  Stores extends StoreRecordMap,
-  K extends keyof Stores,
+  Schemas extends StoreSchemas,
+  K extends keyof Schemas,
 > = {
-  readonly [P in K]: ObjectStoreHandle<Stores[P]>;
+  readonly [P in K]: ObjectStoreHandle<
+    StoreRecordOf<Schemas[P]>,
+    StoreIndexNames<Schemas[P]>
+  >;
 };
 
 export type StoreContents<
-  Stores extends StoreRecordMap,
-  K extends keyof Stores,
+  Schemas extends StoreSchemas,
+  K extends keyof Schemas,
 > = {
-  readonly [P in K]: readonly Stores[P][];
+  readonly [P in K]: readonly StoreRecordOf<Schemas[P]>[];
 };
 
-export function defineDatabase<Stores extends StoreRecordMap>(
-  definition: DatabaseDefinition<Stores>,
-): DatabaseDefinition<Stores> {
+export function defineDatabase<const Schemas extends StoreSchemas>(
+  definition: DatabaseDefinition<Schemas>,
+): DatabaseDefinition<Schemas> {
   return definition;
 }
 
@@ -104,10 +143,23 @@ function parseRecord<T>(schema: StoreSchema<T>, value: unknown): T {
   return schema.parse ? schema.parse(value) : (value as T);
 }
 
-function createObjectStoreHandle<T>(
+function validateRecord<T>(schema: StoreSchema<T>, value: T): T {
+  return schema.validate ? schema.validate(value) : value;
+}
+
+function isTransactionInactiveError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { readonly name?: unknown }).name === 'TransactionInactiveError'
+  );
+}
+
+function createObjectStoreHandle<T, IndexName extends string>(
   store: IDBObjectStore,
-  schema: StoreSchema<T>,
-): ObjectStoreHandle<T> {
+  schema: StoreSchema<T, IndexName>,
+): ObjectStoreHandle<T, IndexName> {
   return {
     async get(key) {
       const record = await requestToPromise<unknown>(store.get(key));
@@ -116,9 +168,19 @@ function createObjectStoreHandle<T>(
 
     async getAll(query) {
       const records = await requestToPromise<unknown[]>(
-        query === undefined ? store.getAll() : store.getAll(query),
+        query === undefined || query === null
+          ? store.getAll()
+          : store.getAll(query),
       );
       return records.map((record) => parseRecord(schema, record));
+    },
+
+    getAllKeys(query) {
+      return requestToPromise<IDBValidKey[]>(
+        query === undefined || query === null
+          ? store.getAllKeys()
+          : store.getAllKeys(query),
+      );
     },
 
     async getByIndex(indexName, query) {
@@ -139,11 +201,11 @@ function createObjectStoreHandle<T>(
     },
 
     add(value) {
-      return requestToPromise(store.add(value));
+      return requestToPromise(store.add(validateRecord(schema, value)));
     },
 
     put(value) {
-      return requestToPromise(store.put(value));
+      return requestToPromise(store.put(validateRecord(schema, value)));
     },
 
     async delete(key) {
@@ -169,23 +231,23 @@ function storeNamesOf(stores: readonly PropertyKey[]): string[] {
 }
 
 function createStoreHandles<
-  Stores extends StoreRecordMap,
-  K extends keyof Stores,
+  Schemas extends StoreSchemas,
+  K extends keyof Schemas,
 >(
   transaction: IDBTransaction,
   storeNames: readonly K[],
-  definition: DatabaseDefinition<Stores>,
-): StoreHandles<Stores, K> {
-  const handles: Partial<Record<K, ObjectStoreHandle<Stores[K]>>> = {};
+  definition: DatabaseDefinition<Schemas>,
+): StoreHandles<Schemas, K> {
+  const handles: Partial<Record<K, ObjectStoreHandle<unknown, string>>> = {};
 
   for (const name of new Set(storeNames)) {
     handles[name] = createObjectStoreHandle(
       transaction.objectStore(String(name)),
-      definition.stores[name],
+      definition.stores[name] as StoreSchema<unknown, string>,
     );
   }
 
-  return handles as StoreHandles<Stores, K>;
+  return handles as StoreHandles<Schemas, K>;
 }
 
 function keyPathEquals(
@@ -203,15 +265,12 @@ function keyPathEquals(
   return left === expected;
 }
 
-function ensureSchema<Stores extends StoreRecordMap>(
+function ensureSchema<Schemas extends StoreSchemas>(
   database: IDBDatabase,
   transaction: IDBTransaction,
-  definition: DatabaseDefinition<Stores>,
+  definition: DatabaseDefinition<Schemas>,
 ): void {
-  for (const [name, schema] of Object.entries(definition.stores) as [
-    Extract<keyof Stores, string>,
-    StoreSchema<Stores[Extract<keyof Stores, string>]>,
-  ][]) {
+  for (const [name, schema] of Object.entries(definition.stores)) {
     let store: IDBObjectStore;
 
     if (database.objectStoreNames.contains(name)) {
@@ -235,15 +294,12 @@ function ensureSchema<Stores extends StoreRecordMap>(
   }
 }
 
-function validateSchema<Stores extends StoreRecordMap>(
+function validateSchema<Schemas extends StoreSchemas>(
   database: IDBDatabase,
   transaction: IDBTransaction,
-  definition: DatabaseDefinition<Stores>,
+  definition: DatabaseDefinition<Schemas>,
 ): void {
-  for (const [name, schema] of Object.entries(definition.stores) as [
-    Extract<keyof Stores, string>,
-    StoreSchema<Stores[Extract<keyof Stores, string>]>,
-  ][]) {
+  for (const [name, schema] of Object.entries(definition.stores)) {
     if (!database.objectStoreNames.contains(name)) {
       throw new Error(
         `Database store "${name}" is missing after upgrade. Bump the database version and migrate it in upgrade().`,
@@ -281,73 +337,94 @@ function validateSchema<Stores extends StoreRecordMap>(
   }
 }
 
-export class IndexedDbDatabase<Stores extends StoreRecordMap> {
-  readonly definition: DatabaseDefinition<Stores>;
+export class IndexedDbDatabase<Schemas extends StoreSchemas> {
+  readonly definition: DatabaseDefinition<Schemas>;
   readonly clock: Clock;
 
-  private readonly onWrite?: () => void;
+  private readonly listeners = new Set<
+    (event: WriteEvent<StoreNames<Schemas>>) => void
+  >();
   private databasePromise: Promise<IDBDatabase> | null = null;
 
   constructor(
-    definition: DatabaseDefinition<Stores>,
-    options: IndexedDbDatabaseOptions = {},
+    definition: DatabaseDefinition<Schemas>,
+    options: IndexedDbDatabaseOptions<StoreNames<Schemas>> = {},
   ) {
     this.definition = definition;
     this.clock = createClock(options);
-    this.onWrite = options.onWrite;
+    if (options.onWrite) {
+      this.listeners.add(options.onWrite);
+    }
   }
 
-  read<K extends keyof Stores, R>(
+  onWrite(
+    listener: (event: WriteEvent<StoreNames<Schemas>>) => void,
+  ): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  read<K extends keyof Schemas, R>(
     stores: readonly K[],
-    work: (stores: StoreHandles<Stores, K>) => R | Promise<R>,
+    work: (stores: StoreHandles<Schemas, K>) => R | Promise<R>,
   ): Promise<R> {
     return this.run(stores, 'readonly', work);
   }
 
-  async write<K extends keyof Stores, R>(
+  async write<K extends keyof Schemas, R>(
     stores: readonly K[],
-    work: (stores: StoreHandles<Stores, K>) => R | Promise<R>,
+    work: (stores: StoreHandles<Schemas, K>) => R | Promise<R>,
+    options: WriteOptions = {},
   ): Promise<R> {
     const result = await this.run(stores, 'readwrite', work);
-    this.onWrite?.();
+    if (options.notify !== false) {
+      this.emitWrite({
+        stores: storeNamesOf(stores),
+        origin: options.origin ?? 'local',
+      });
+    }
     return result;
   }
 
-  readStores<K extends keyof Stores>(
+  readStores<K extends keyof Schemas>(
     stores: readonly K[],
-  ): Promise<StoreContents<Stores, K>> {
+  ): Promise<StoreContents<Schemas, K>> {
     return this.read(stores, async (handles) => {
       const entries = await Promise.all(
         [...new Set(stores)].map(async (name) => [
           name,
-          await (
-            handles[name] as ObjectStoreHandle<Stores[typeof name]>
-          ).getAll(),
+          await handles[name].getAll(),
         ]),
       );
-      return Object.fromEntries(entries) as StoreContents<Stores, K>;
+      return Object.fromEntries(entries) as StoreContents<Schemas, K>;
     });
   }
 
-  replaceStores<K extends keyof Stores>(
+  replaceStores<K extends keyof Schemas>(
     stores: readonly K[],
-    contents: StoreContents<Stores, K>,
+    contents: StoreContents<Schemas, K>,
+    options?: WriteOptions,
   ): Promise<void> {
-    return this.write(stores, async (handles) => {
-      await Promise.all(
-        [...new Set(stores)].map((name) =>
-          (handles[name] as ObjectStoreHandle<Stores[typeof name]>).clear(),
-        ),
-      );
-      await Promise.all(
-        stores.flatMap((name) => {
-          const handle = handles[name] as ObjectStoreHandle<
-            Stores[typeof name]
-          >;
-          return contents[name].map((record) => handle.put(record));
-        }),
-      );
-    });
+    return this.write(
+      stores,
+      async (handles) => {
+        await Promise.all(
+          [...new Set(stores)].map((name) => handles[name].clear()),
+        );
+        await Promise.all(
+          stores.flatMap((name) => {
+            const handle = handles[name] as ObjectStoreHandle<
+              StoreRecordOf<Schemas[K]>,
+              StoreIndexNames<Schemas[K]>
+            >;
+            return contents[name].map((record) => handle.put(record));
+          }),
+        );
+      },
+      options,
+    );
   }
 
   async close(): Promise<void> {
@@ -364,10 +441,10 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
     }
   }
 
-  private async run<K extends keyof Stores, R>(
+  private async run<K extends keyof Schemas, R>(
     stores: readonly K[],
     mode: IDBTransactionMode,
-    work: (stores: StoreHandles<Stores, K>) => R | Promise<R>,
+    work: (stores: StoreHandles<Schemas, K>) => R | Promise<R>,
   ): Promise<R> {
     const database = await this.getDatabase();
     const transaction = database.transaction(storeNamesOf(stores), mode);
@@ -381,6 +458,12 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
       return result;
     } catch (error) {
       this.abort(transaction);
+      if (isTransactionInactiveError(error)) {
+        throw new Error(
+          'IndexedDB transaction is no longer active. Do not await unrelated async work inside read/write callbacks.',
+          { cause: error },
+        );
+      }
       throw error;
     }
   }
@@ -390,6 +473,16 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
       transaction.abort();
     } catch {
       return;
+    }
+  }
+
+  private emitWrite(event: WriteEvent<StoreNames<Schemas>>): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // A failing listener must not prevent committed writes from resolving.
+      }
     }
   }
 
@@ -436,7 +529,7 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
             newVersion: event.newVersion ?? definition.version,
             stores: createStoreHandles(
               transaction,
-              Object.keys(definition.stores) as (keyof Stores)[],
+              Object.keys(definition.stores) as StoreNames<Schemas>[],
               definition,
             ),
           });
@@ -471,9 +564,9 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
   }
 }
 
-export function createDatabase<Stores extends StoreRecordMap>(
-  definition: DatabaseDefinition<Stores>,
-  options?: IndexedDbDatabaseOptions,
-): IndexedDbDatabase<Stores> {
+export function createDatabase<const Schemas extends StoreSchemas>(
+  definition: DatabaseDefinition<Schemas>,
+  options?: IndexedDbDatabaseOptions<StoreNames<Schemas>>,
+): IndexedDbDatabase<Schemas> {
   return new IndexedDbDatabase(definition, options);
 }

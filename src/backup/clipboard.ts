@@ -1,3 +1,4 @@
+import { BackupError } from './errors.js';
 import type { TransferCode } from './transfer-code.js';
 import type { SnapshotTransport } from './types.js';
 
@@ -6,64 +7,67 @@ export interface ClipboardText {
   writeText(text: string): Promise<void>;
 }
 
-export const DEFAULT_CLIPBOARD_READ_ERROR =
-  'Couldn’t read the clipboard. Allow clipboard access and try again.';
-
-export const DEFAULT_CLIPBOARD_EMPTY_ERROR = 'The clipboard is empty.';
-
-export const CLIPBOARD_UNAVAILABLE_ERROR = 'Clipboard is not available.';
-
 export interface ClipboardTransportOptions<T = unknown> {
   readonly codec: TransferCode;
   readonly clipboard?: ClipboardText;
   readonly carriesSecrets: boolean;
-  readonly readError?: string;
-  readonly emptyError?: string;
-  readonly unavailableError?: string;
+  readonly readError: string;
+  readonly emptyError: string;
+  readonly unavailableError: string;
+  readonly writeError: string;
 }
 
 function resolveClipboard(
   clipboard: ClipboardText | undefined,
   unavailableError: string,
 ): ClipboardText {
-  if (clipboard) {
-    return clipboard;
+  const resolved =
+    clipboard ??
+    (typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+  if (
+    !resolved ||
+    typeof resolved.readText !== 'function' ||
+    typeof resolved.writeText !== 'function'
+  ) {
+    throw new BackupError('clipboard-unavailable', unavailableError);
   }
-  if (typeof navigator === 'undefined' || !navigator.clipboard) {
-    throw new Error(unavailableError);
-  }
-  return navigator.clipboard;
+  return resolved;
 }
 
 export function createClipboardTransport<T = unknown>(
   options: ClipboardTransportOptions<T>,
 ): SnapshotTransport<T> {
-  const readError = options.readError ?? DEFAULT_CLIPBOARD_READ_ERROR;
-  const emptyError = options.emptyError ?? DEFAULT_CLIPBOARD_EMPTY_ERROR;
-  const unavailableError =
-    options.unavailableError ?? CLIPBOARD_UNAVAILABLE_ERROR;
-
   return {
     carriesSecrets: options.carriesSecrets,
 
     async readRaw() {
-      const clipboard = resolveClipboard(options.clipboard, unavailableError);
+      const clipboard = resolveClipboard(
+        options.clipboard,
+        options.unavailableError,
+      );
       let source: string;
       try {
         source = await clipboard.readText();
-      } catch {
-        throw new Error(readError);
+      } catch (cause) {
+        throw new BackupError('clipboard-read', options.readError, { cause });
       }
       if (!source.trim()) {
-        throw new Error(emptyError);
+        throw new BackupError('clipboard-empty', options.emptyError);
       }
       return options.codec.decode(source);
     },
 
     async writeRaw(snapshot) {
-      const clipboard = resolveClipboard(options.clipboard, unavailableError);
+      const clipboard = resolveClipboard(
+        options.clipboard,
+        options.unavailableError,
+      );
       const code = await options.codec.encode(snapshot);
-      await clipboard.writeText(code);
+      try {
+        await clipboard.writeText(code);
+      } catch (cause) {
+        throw new BackupError('clipboard-write', options.writeError, { cause });
+      }
     },
   };
 }

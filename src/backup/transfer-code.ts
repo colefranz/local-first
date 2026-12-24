@@ -1,9 +1,8 @@
-export const DEFAULT_INVALID_TRANSFER_MESSAGE =
-  'This is not a valid transfer code.';
+import { BackupError } from './errors.js';
 
 export interface TransferCodeOptions {
   readonly prefix: string;
-  readonly invalidMessage?: string;
+  readonly invalidMessage: string;
 }
 
 export interface TransferCode {
@@ -14,9 +13,6 @@ export interface TransferCode {
 export function createTransferCodec(
   options: TransferCodeOptions,
 ): TransferCode {
-  const invalidMessage =
-    options.invalidMessage ?? DEFAULT_INVALID_TRANSFER_MESSAGE;
-
   return {
     async encode(value) {
       const bytes = await compressText(JSON.stringify(value));
@@ -26,7 +22,7 @@ export function createTransferCodec(
     async decode(raw) {
       const payload = raw.trim();
       if (!payload.startsWith(options.prefix)) {
-        throw new Error(invalidMessage);
+        throw new BackupError('invalid-transfer-code', options.invalidMessage);
       }
 
       try {
@@ -34,8 +30,10 @@ export function createTransferCodec(
           base64UrlToBytes(payload.slice(options.prefix.length)),
         );
         return JSON.parse(json) as unknown;
-      } catch {
-        throw new Error(invalidMessage);
+      } catch (cause) {
+        throw new BackupError('invalid-transfer-code', options.invalidMessage, {
+          cause,
+        });
       }
     },
   };

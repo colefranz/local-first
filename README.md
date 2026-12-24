@@ -26,17 +26,23 @@ interface Note {
 }
 
 const database = createDatabase(
-  defineDatabase<{ notes: Note }>({
+  defineDatabase({
     name: 'notes',
     version: 1,
     stores: {
       notes: {
         keyPath: 'id',
         indexes: [{ name: 'by_updated', keyPath: 'updatedAt' }],
+        parse: (value) => value as Note,
+        validate: (value) => value as Note,
       },
     },
   }),
-  { onWrite: () => undefined },
+  {
+    onWrite: ({ stores, origin }) => {
+      console.log(stores, origin);
+    },
+  },
 );
 
 await database.write(['notes'], (stores) =>
@@ -52,12 +58,15 @@ const recent = await database.read(['notes'], (stores) =>
 );
 ```
 
-- `read(stores, work)` and `write(stores, work)` run one IndexedDB transaction; writes notify `onWrite` once after commit.
-- Store handles support `get`, `getAll`, `getByIndex`, `getAllByIndex`, `add`, `put`, `delete`, `clear`, and `count`.
-- A store's `parse` codec validates records on read.
-- `readStores` and `replaceStores` export and replace declared stores transactionally.
+- `defineDatabase` infers store record types and index names from the definition; `getByIndex`/`getAllByIndex` reject unknown index names at compile time.
+- `read(stores, work)` and `write(stores, work, options?)` run one IndexedDB transaction. `write` accepts `origin: 'local' | 'remote'` (default `'local'`) and `notify: false` to suppress write notifications.
+- `onWrite` fires once after a committed write with `{ stores, origin }`, never for reads or rollbacks. Subscribe with the constructor option or `database.onWrite(listener)`; listener failures are isolated.
+- Store handles support `get`, `getAll`, `getAllKeys`, `getByIndex`, `getAllByIndex`, `add`, `put`, `delete`, `clear`, and `count`; `delete` accepts `IDBValidKey | IDBKeyRange`.
+- A store's `parse` codec validates records on read; `validate` validates/normalizes records before `add`, `put`, and `replaceStores`.
+- `readStores` and `replaceStores` export and replace declared stores transactionally; `replaceStores` accepts the same write options.
 - `database.clock` supplies `now`, monotonic `nextTimestamp`, and `createId`.
 - Missing stores and indexes are created during upgrades; `upgrade` receives the raw upgrade context for custom migrations.
+- Keep transaction callbacks free of unrelated async work. IndexedDB auto-commits when its requests finish, so awaiting timers or network work inside a callback can close the transaction; the package rejects with a clear error when a request runs on an inactive transaction.
 
 ## Settings
 
@@ -95,21 +104,37 @@ import {
   createTransferCodec,
 } from '@branz/local-first/backup';
 
-const codec = createTransferCodec({ prefix: 'myapp1.' });
+const codec = createTransferCodec({
+  prefix: 'myapp1.',
+  invalidMessage: 'This is not a valid transfer code.',
+});
 
-const reader = createFileSnapshotReader(file, { carriesSecrets: true });
-const writer = createFileSnapshotWriter({
-  filename: 'backup.json',
+const reader = createFileSnapshotReader(file, {
+  invalidJsonMessage: 'This file is not valid JSON.',
+  readErrorMessage: 'The file could not be read.',
   carriesSecrets: true,
 });
-const transport = createClipboardTransport({ codec, carriesSecrets: true });
+const writer = createFileSnapshotWriter({
+  filename: 'backup.json',
+  writeErrorMessage: 'The backup could not be saved.',
+  carriesSecrets: true,
+});
+const transport = createClipboardTransport({
+  codec,
+  carriesSecrets: true,
+  readError: 'Couldn’t read the clipboard.',
+  emptyError: 'The clipboard is empty.',
+  unavailableError: 'Clipboard is not available.',
+  writeError: 'Couldn’t write to the clipboard.',
+});
 ```
 
 - `SnapshotReader` and `SnapshotWriter` move raw JSON; `carriesSecrets` is required so an app applies its own transport redaction policy explicitly.
 - `createFileSnapshotReader`/`createFileSnapshotWriter` read and download JSON files.
-- `createTransferCodec` encodes JSON as gzip + base64url with a configurable prefix and invalid-input message.
+- `createTransferCodec` encodes JSON as gzip + base64url with a configurable prefix and app-supplied invalid-input message.
 - `createClipboardTransport` composes a transfer-code codec with the clipboard.
 - `createSnapshotEvents` provides awaited applied-event subscriptions.
+- Transport failures throw `BackupError` with a typed `reason` (`invalid-transfer-code`, `clipboard-*`, `file-read`, `invalid-json`, `file-write`), the app-supplied message, and the underlying `cause` when available. Apps supply all user-facing messages; the package exports no default message strings.
 
 Backup schema validation, normalization, merge/reconciliation, redaction, sync, and transport auth stay in the app.
 
