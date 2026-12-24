@@ -53,10 +53,10 @@ Status: first pass complete (`0.1.0`, commit `83162ca`). Consumed by twig.log an
 
 ## 5. Settings
 
-- [ ] Make localStorage availability/errors observable: `createLocalStorageKeyValue()` currently silently no-ops when storage is unavailable or throws.
-- [ ] Allow apps to surface storage-unavailable/write failures without bypassing the adapter with guarded storage wrappers.
-- [ ] Decide whether `JsonSettings` should expose change subscription/error handling.
-- [ ] Revisit localStorage adapter implementation: `createLocalStorageKeyValue` creates a new wrapper on each call and catches storage access errors by returning no-op.
+- [x] Make localStorage availability/errors observable: `createLocalStorageKeyValue()` currently silently no-ops when storage is unavailable or throws.
+- [x] Allow apps to surface storage-unavailable/write failures without bypassing the adapter with guarded storage wrappers.
+- [x] Decide whether `JsonSettings` should expose change subscription/error handling. `JsonSettings` exposes `subscribe` when the store is subscribable; storage errors propagate, while malformed stored values return `fallback`.
+- [x] Revisit localStorage adapter implementation: `createLocalStorageKeyValue` creates a new wrapper on each call and catches storage access errors by returning no-op.
 
 ## 6. Headless snapshot lifecycle
 

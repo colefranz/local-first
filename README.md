@@ -89,9 +89,10 @@ settings.clear();
 ```
 
 - `KeyValueStore` is the minimal `get`/`set`/`remove` port.
-- `createWebStorageKeyValue(storage)` adapts any `Storage`-like object and notifies subscribers on changes, including cross-tab `storage` events when available.
-- `createLocalStorageKeyValue()` resolves `window.localStorage` lazily and is a no-op on the server.
-- `createJsonSettings` parses stored JSON with a supplied parser and returns the fallback for missing or malformed values.
+- `createWebStorageKeyValue(storage)` adapts any `Storage`-like object, wraps read/write failures as `SettingsError` (`storage-read`/`storage-write` with `cause`), and notifies subscribers on successful changes, including cross-tab `storage` events when available.
+- `createLocalStorageKeyValue(options?)` resolves `window.localStorage` lazily, reuses one adapter, and throws `SettingsError('storage-unavailable')` when storage is missing or blocked instead of silently no-oping. Pass `storage` to use an explicit `Storage`-like object.
+- `createJsonSettings` parses stored JSON with a supplied parser and returns the fallback for missing or malformed values; storage failures propagate. When the store is subscribable, the returned settings expose `subscribe(listener)`.
+- `SettingsError` carries a typed `reason` (`storage-unavailable`, `storage-read`, `storage-write`) and optional `cause`; use `isSettingsError` to narrow it. Apps supply user-facing messages.
 
 ## Backup
 

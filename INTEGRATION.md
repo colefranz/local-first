@@ -109,11 +109,14 @@ Provider order in twig.log (`app/providers.tsx`): `QueryClientProvider` -> `Sync
 
 Use device-local settings for non-backup configuration; keep backupable records in IndexedDB.
 
-- `createLocalStorageKeyValue()` is the browser localStorage adapter (SSR-safe no-op). `createWebStorageKeyValue(storage)` adapts any `Storage`-like object and notifies same-storage subscribers plus cross-tab `storage` events.
-- `createJsonSettings({ store, key, fallback, parse, serialize? })` reads/writes JSON with a parser; missing/malformed values return `fallback`. Keys and parsers belong to the app.
-- Twig.log identity markers use `createLocalStorageKeyValue` directly (`core/identity/browser.ts`); identity keys/events are app-owned.
-- Twig.log cloud connection metadata uses `createJsonSettings` + Zod schema + frozen default (`lib/sync/cloud-backup-settings.ts`).
-- Twig.log GitHub token uses `createJsonSettings<StoredToken | null>` (`lib/sync/gist-auth.ts`).
+- `createLocalStorageKeyValue(options?)` resolves `window.localStorage` lazily, reuses one adapter, and throws `SettingsError('storage-unavailable')` when storage is missing or blocked. Pass `storage` to use an explicit `Storage`-like object; do not wrap the adapter in app-specific guarded storage.
+- `createWebStorageKeyValue(storage)` adapts any `Storage`-like object, wraps read/write failures as `SettingsError` (`storage-read`/`storage-write` with `cause`), and notifies same-storage subscribers plus cross-tab `storage` events on successful changes.
+- `createJsonSettings({ store, key, fallback, parse, serialize? })` reads/writes JSON with a parser; missing/malformed values return `fallback`, while storage failures propagate. When `store` is a `SubscribableKeyValueStore`, the returned settings expose `subscribe(listener)`; plain stores return `JsonSettings` without `subscribe`. Keys and parsers belong to the app.
+- `SettingsError` carries a typed `reason` (`storage-unavailable`, `storage-read`, `storage-write`) and optional `cause`; use `isSettingsError` to narrow it and map to app messages. The package supplies no default user-facing messages.
+- Twig.log identity markers use `createLocalStorageKeyValue` directly (`core/identity/browser.ts`) and treat `SettingsError` as unavailable; identity keys/events are app-owned.
+- Twig.log cloud connection metadata uses `createJsonSettings` + Zod schema + frozen default (`lib/sync/cloud-backup-settings.ts`); reads fall back when storage is unavailable, and the UI maps write failures to an app message.
+- Twig.log GitHub token uses `createJsonSettings<StoredToken | null>` (`lib/sync/gist-auth.ts`) and catches `SettingsError` around optional token storage.
+- Boilerplate settings use `createLocalStorageKeyValue({ storage })` directly and catch `SettingsError` in its settings store instead of maintaining a guarded storage wrapper.
 - Legacy app-specific migrations (twig.log's `branz_gemini_api_key` move) stay in the app.
 
 ## 5. Backup and restore (`@branz/local-first/backup`)

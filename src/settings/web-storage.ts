@@ -1,3 +1,4 @@
+import { SettingsError } from './errors.js';
 import type { SubscribableKeyValueStore } from './key-value.js';
 
 export interface WebStorageLike {
@@ -35,15 +36,20 @@ function notify(storage: WebStorageLike): void {
   }
 }
 
-function resolveBrowserStorage(): WebStorageLike | null {
+function resolveBrowserStorage(): WebStorageLike {
   if (typeof window === 'undefined') {
-    return null;
+    throw new SettingsError('storage-unavailable');
   }
+  let storage: WebStorageLike | null;
   try {
-    return window.localStorage;
-  } catch {
-    return null;
+    storage = window.localStorage;
+  } catch (cause) {
+    throw new SettingsError('storage-unavailable', { cause });
   }
+  if (!storage) {
+    throw new SettingsError('storage-unavailable');
+  }
+  return storage;
 }
 
 export function createWebStorageKeyValue(
@@ -51,16 +57,28 @@ export function createWebStorageKeyValue(
 ): SubscribableKeyValueStore {
   return {
     get(key) {
-      return storage.getItem(key);
+      try {
+        return storage.getItem(key);
+      } catch (cause) {
+        throw new SettingsError('storage-read', { cause });
+      }
     },
 
     set(key, value) {
-      storage.setItem(key, value);
+      try {
+        storage.setItem(key, value);
+      } catch (cause) {
+        throw new SettingsError('storage-write', { cause });
+      }
       notify(storage);
     },
 
     remove(key) {
-      storage.removeItem(key);
+      try {
+        storage.removeItem(key);
+      } catch (cause) {
+        throw new SettingsError('storage-write', { cause });
+      }
       notify(storage);
     },
 
@@ -96,26 +114,32 @@ export function createWebStorageKeyValue(
 export function createLocalStorageKeyValue(
   options: LocalStorageKeyValueOptions = {},
 ): SubscribableKeyValueStore {
-  function resolve(): SubscribableKeyValueStore | null {
-    const storage = options.storage ?? resolveBrowserStorage();
-    return storage ? createWebStorageKeyValue(storage) : null;
+  let resolved: SubscribableKeyValueStore | null = null;
+
+  function resolve(): SubscribableKeyValueStore {
+    if (!resolved) {
+      resolved = createWebStorageKeyValue(
+        options.storage ?? resolveBrowserStorage(),
+      );
+    }
+    return resolved;
   }
 
   return {
     get(key) {
-      return resolve()?.get(key) ?? null;
+      return resolve().get(key);
     },
 
     set(key, value) {
-      resolve()?.set(key, value);
+      resolve().set(key, value);
     },
 
     remove(key) {
-      resolve()?.remove(key);
+      resolve().remove(key);
     },
 
     subscribe(listener) {
-      return resolve()?.subscribe(listener) ?? (() => undefined);
+      return resolve().subscribe(listener);
     },
   };
 }
