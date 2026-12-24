@@ -188,6 +188,21 @@ function createStoreHandles<
   return handles as StoreHandles<Stores, K>;
 }
 
+function keyPathEquals(
+  left: string | string[] | null,
+  right: string | readonly string[],
+): boolean {
+  const expected = toKeyPath(right);
+  if (Array.isArray(expected)) {
+    return (
+      Array.isArray(left) &&
+      left.length === expected.length &&
+      left.every((part, index) => part === expected[index])
+    );
+  }
+  return left === expected;
+}
+
 function ensureSchema<Stores extends StoreRecordMap>(
   database: IDBDatabase,
   transaction: IDBTransaction,
@@ -216,6 +231,52 @@ function ensureSchema<Stores extends StoreRecordMap>(
         unique: index.unique ?? false,
         multiEntry: index.multiEntry ?? false,
       });
+    }
+  }
+}
+
+function validateSchema<Stores extends StoreRecordMap>(
+  database: IDBDatabase,
+  transaction: IDBTransaction,
+  definition: DatabaseDefinition<Stores>,
+): void {
+  for (const [name, schema] of Object.entries(definition.stores) as [
+    Extract<keyof Stores, string>,
+    StoreSchema<Stores[Extract<keyof Stores, string>]>,
+  ][]) {
+    if (!database.objectStoreNames.contains(name)) {
+      throw new Error(
+        `Database store "${name}" is missing after upgrade. Bump the database version and migrate it in upgrade().`,
+      );
+    }
+
+    const store = transaction.objectStore(name);
+    if (
+      !keyPathEquals(store.keyPath, schema.keyPath) ||
+      store.autoIncrement !== (schema.autoIncrement ?? false)
+    ) {
+      throw new Error(
+        `Database store "${name}" does not match its definition. Bump the database version and migrate it in upgrade().`,
+      );
+    }
+
+    for (const index of schema.indexes ?? []) {
+      if (!store.indexNames.contains(index.name)) {
+        throw new Error(
+          `Index "${index.name}" on store "${name}" is missing after upgrade. Bump the database version and migrate it in upgrade().`,
+        );
+      }
+
+      const existing = store.index(index.name);
+      if (
+        !keyPathEquals(existing.keyPath, index.keyPath) ||
+        existing.unique !== (index.unique ?? false) ||
+        existing.multiEntry !== (index.multiEntry ?? false)
+      ) {
+        throw new Error(
+          `Index "${index.name}" on store "${name}" does not match its definition. Bump the database version and migrate it in upgrade().`,
+        );
+      }
     }
   }
 }
@@ -289,11 +350,17 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
     });
   }
 
-  close(): void {
+  async close(): Promise<void> {
     const current = this.databasePromise;
     this.databasePromise = null;
-    if (current) {
-      void current.then((database) => database.close()).catch(() => undefined);
+    if (!current) {
+      return;
+    }
+    try {
+      const database = await current;
+      database.close();
+    } catch {
+      // Opening failed; there is no database handle to close.
     }
   }
 
@@ -351,6 +418,7 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
 
     opening = new Promise((resolve, reject) => {
       const request = indexedDB.open(definition.name, definition.version);
+      let upgradeError: unknown;
 
       request.onupgradeneeded = (event) => {
         const database = request.result;
@@ -359,18 +427,24 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
           return;
         }
 
-        ensureSchema(database, transaction, definition);
-        definition.upgrade?.({
-          database,
-          transaction,
-          oldVersion: event.oldVersion,
-          newVersion: event.newVersion ?? definition.version,
-          stores: createStoreHandles(
+        try {
+          ensureSchema(database, transaction, definition);
+          definition.upgrade?.({
+            database,
             transaction,
-            Object.keys(definition.stores) as (keyof Stores)[],
-            definition,
-          ),
-        });
+            oldVersion: event.oldVersion,
+            newVersion: event.newVersion ?? definition.version,
+            stores: createStoreHandles(
+              transaction,
+              Object.keys(definition.stores) as (keyof Stores)[],
+              definition,
+            ),
+          });
+          validateSchema(database, transaction, definition);
+        } catch (error) {
+          upgradeError = error;
+          throw error;
+        }
       };
 
       request.onsuccess = () => {
@@ -385,7 +459,11 @@ export class IndexedDbDatabase<Stores extends StoreRecordMap> {
       };
 
       request.onerror = () => {
-        reject(request.error ?? new Error('Failed to open IndexedDB'));
+        reject(
+          upgradeError ??
+            request.error ??
+            new Error('Failed to open IndexedDB'),
+        );
       };
     });
 

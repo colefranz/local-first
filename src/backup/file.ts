@@ -21,23 +21,25 @@ export function downloadTextFile(
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 0);
 }
 
 export interface FileReaderOptions {
   readonly invalidJsonMessage?: string;
-  readonly carriesSecrets?: boolean;
+  readonly carriesSecrets: boolean;
 }
 
 export function createFileSnapshotReader(
   file: { text(): Promise<string> },
-  options: FileReaderOptions = {},
+  options: FileReaderOptions,
 ): SnapshotReader {
   const invalidJsonMessage =
     options.invalidJsonMessage ?? DEFAULT_INVALID_JSON_MESSAGE;
 
   return {
-    carriesSecrets: options.carriesSecrets ?? true,
+    carriesSecrets: options.carriesSecrets,
 
     async readRaw() {
       const text = await file.text();
@@ -55,7 +57,7 @@ export interface FileWriterOptions<T = unknown> {
   readonly mimeType?: string;
   readonly save?: SaveTextFile;
   readonly stringify?: (snapshot: T) => string;
-  readonly carriesSecrets?: boolean;
+  readonly carriesSecrets: boolean;
 }
 
 export function createFileSnapshotWriter<T = unknown>(
@@ -66,7 +68,7 @@ export function createFileSnapshotWriter<T = unknown>(
     mimeType = 'application/json',
     save = downloadTextFile,
     stringify = (snapshot: T) => JSON.stringify(snapshot, null, 2),
-    carriesSecrets = true,
+    carriesSecrets,
   } = options;
 
   return {

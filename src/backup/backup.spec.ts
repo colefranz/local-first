@@ -5,6 +5,7 @@ import {
   createFileSnapshotWriter,
   createSnapshotEvents,
   createTransferCodec,
+  downloadTextFile,
 } from './index.js';
 
 describe('transfer codec', () => {
@@ -40,16 +41,18 @@ describe('file transport', () => {
   const snapshot = { version: 1, items: [] };
 
   it('parses JSON files and reports invalid JSON', async () => {
-    const valid = createFileSnapshotReader({
-      text: async () => JSON.stringify(snapshot),
-    });
+    const valid = createFileSnapshotReader(
+      { text: async () => JSON.stringify(snapshot) },
+      { carriesSecrets: true },
+    );
     expect(valid.carriesSecrets).toBe(true);
     await expect(valid.readRaw()).resolves.toEqual(snapshot);
 
     const invalid = createFileSnapshotReader(
       { text: async () => '{' },
-      { invalidJsonMessage: 'Bad file.' },
+      { invalidJsonMessage: 'Bad file.', carriesSecrets: false },
     );
+    expect(invalid.carriesSecrets).toBe(false);
     await expect(invalid.readRaw()).rejects.toThrow('Bad file.');
   });
 
@@ -58,6 +61,7 @@ describe('file transport', () => {
     const writer = createFileSnapshotWriter({
       filename: 'backup.json',
       save,
+      carriesSecrets: true,
     });
 
     expect(writer.carriesSecrets).toBe(true);
@@ -69,6 +73,41 @@ describe('file transport', () => {
       JSON.stringify(snapshot, null, 2),
     );
   });
+
+  it('defers object URL revocation when downloading text', () => {
+    vi.useFakeTimers();
+    const link = {
+      href: '',
+      download: '',
+      click: vi.fn(),
+      remove: vi.fn(),
+    };
+    const appendChild = vi.fn();
+    const createElement = vi.fn(() => link);
+    vi.stubGlobal('document', { createElement, body: { appendChild } });
+    const createObjectURL = vi.fn(() => 'blob:backup');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+
+    try {
+      downloadTextFile('backup.json', 'application/json', '{}');
+
+      expect(createElement).toHaveBeenCalledWith('a');
+      expect(link.href).toBe('blob:backup');
+      expect(link.download).toBe('backup.json');
+      expect(appendChild).toHaveBeenCalledWith(link);
+      expect(link.click).toHaveBeenCalledOnce();
+      expect(link.remove).toHaveBeenCalledOnce();
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+
+      vi.runAllTimers();
+
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:backup');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('clipboard transport', () => {
@@ -78,6 +117,7 @@ describe('clipboard transport', () => {
     let text = '';
     const transport = createClipboardTransport({
       codec,
+      carriesSecrets: true,
       clipboard: {
         readText: async () => text,
         writeText: async (value) => {
@@ -96,6 +136,7 @@ describe('clipboard transport', () => {
   it('reports clipboard read and empty errors', async () => {
     const failing = createClipboardTransport({
       codec,
+      carriesSecrets: false,
       readError: 'Read blocked.',
       clipboard: {
         readText: async () => {
@@ -104,10 +145,12 @@ describe('clipboard transport', () => {
         writeText: async () => undefined,
       },
     });
+    expect(failing.carriesSecrets).toBe(false);
     await expect(failing.readRaw()).rejects.toThrow('Read blocked.');
 
     const empty = createClipboardTransport({
       codec,
+      carriesSecrets: true,
       emptyError: 'Nothing copied.',
       clipboard: {
         readText: async () => '   ',
@@ -115,6 +158,24 @@ describe('clipboard transport', () => {
       },
     });
     await expect(empty.readRaw()).rejects.toThrow('Nothing copied.');
+  });
+
+  it('preserves the unavailable error when clipboard access is missing', async () => {
+    vi.stubGlobal('navigator', {});
+    try {
+      const transport = createClipboardTransport({
+        codec,
+        carriesSecrets: true,
+        unavailableError: 'No clipboard here.',
+      });
+
+      await expect(transport.readRaw()).rejects.toThrow('No clipboard here.');
+      await expect(transport.writeRaw({})).rejects.toThrow(
+        'No clipboard here.',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

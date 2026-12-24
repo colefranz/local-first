@@ -16,7 +16,7 @@ export const CLIPBOARD_UNAVAILABLE_ERROR = 'Clipboard is not available.';
 export interface ClipboardTransportOptions<T = unknown> {
   readonly codec: TransferCode;
   readonly clipboard?: ClipboardText;
-  readonly carriesSecrets?: boolean;
+  readonly carriesSecrets: boolean;
   readonly readError?: string;
   readonly emptyError?: string;
   readonly unavailableError?: string;
@@ -44,15 +44,13 @@ export function createClipboardTransport<T = unknown>(
     options.unavailableError ?? CLIPBOARD_UNAVAILABLE_ERROR;
 
   return {
-    carriesSecrets: options.carriesSecrets ?? true,
+    carriesSecrets: options.carriesSecrets,
 
     async readRaw() {
+      const clipboard = resolveClipboard(options.clipboard, unavailableError);
       let source: string;
       try {
-        source = await resolveClipboard(
-          options.clipboard,
-          unavailableError,
-        ).readText();
+        source = await clipboard.readText();
       } catch {
         throw new Error(readError);
       }
@@ -63,10 +61,9 @@ export function createClipboardTransport<T = unknown>(
     },
 
     async writeRaw(snapshot) {
+      const clipboard = resolveClipboard(options.clipboard, unavailableError);
       const code = await options.codec.encode(snapshot);
-      await resolveClipboard(options.clipboard, unavailableError).writeText(
-        code,
-      );
+      await clipboard.writeText(code);
     },
   };
 }

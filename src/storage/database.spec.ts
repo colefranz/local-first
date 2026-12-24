@@ -192,6 +192,89 @@ describe('IndexedDbDatabase', () => {
     expect(found).toEqual({ id: 'p1', name: 'Cole', group: 'a' });
   });
 
+  it('closes deterministically before deleting the database', async () => {
+    const name = databaseName();
+    const database = createDatabase(defineTestDatabase(name));
+
+    await database.write(['people'], (stores) =>
+      stores.people.put({ id: 'p1', name: 'Cole', group: 'a' }),
+    );
+    await database.close();
+
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('delete was blocked'));
+    });
+  });
+
+  it('rejects conflicting index definitions until upgrade migrates them', async () => {
+    const name = databaseName();
+
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore('people', {
+          keyPath: 'id',
+        });
+        store.createIndex('by_group', 'name');
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        request.result.close();
+        resolve();
+      };
+    });
+
+    const conflicting = createDatabase(
+      defineDatabase<TestStores>({
+        name,
+        version: 2,
+        stores: {
+          people: {
+            keyPath: 'id',
+            indexes: [{ name: 'by_group', keyPath: 'group' }],
+          },
+          notes: { keyPath: 'id' },
+        },
+      }),
+    );
+
+    await expect(
+      conflicting.read(['people'], (stores) => stores.people.getAll()),
+    ).rejects.toThrow('does not match its definition');
+
+    const migrated = createDatabase(
+      defineDatabase<TestStores>({
+        name,
+        version: 3,
+        stores: {
+          people: {
+            keyPath: 'id',
+            indexes: [{ name: 'by_group', keyPath: 'group' }],
+          },
+          notes: { keyPath: 'id' },
+        },
+        upgrade({ transaction }) {
+          transaction.objectStore('people').deleteIndex('by_group');
+          transaction
+            .objectStore('people')
+            .createIndex('by_group', 'group');
+        },
+      }),
+    );
+
+    await migrated.write(['people'], (stores) =>
+      stores.people.put({ id: 'p1', name: 'Cole', group: 'a' }),
+    );
+    const found = await migrated.read(['people'], (stores) =>
+      stores.people.getByIndex('by_group', 'a'),
+    );
+    expect(found).toEqual({ id: 'p1', name: 'Cole', group: 'a' });
+    await migrated.close();
+  });
+
   it('rejects with a clear error when IndexedDB is unavailable', async () => {
     const original = globalThis.indexedDB;
     vi.stubGlobal('indexedDB', undefined);

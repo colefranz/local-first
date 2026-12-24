@@ -97,12 +97,15 @@ import {
 
 const codec = createTransferCodec({ prefix: 'myapp1.' });
 
-const reader = createFileSnapshotReader(file);
-const writer = createFileSnapshotWriter({ filename: 'backup.json' });
-const transport = createClipboardTransport({ codec });
+const reader = createFileSnapshotReader(file, { carriesSecrets: true });
+const writer = createFileSnapshotWriter({
+  filename: 'backup.json',
+  carriesSecrets: true,
+});
+const transport = createClipboardTransport({ codec, carriesSecrets: true });
 ```
 
-- `SnapshotReader` and `SnapshotWriter` move raw JSON; `carriesSecrets` lets an app apply its own transport redaction policy.
+- `SnapshotReader` and `SnapshotWriter` move raw JSON; `carriesSecrets` is required so an app applies its own transport redaction policy explicitly.
 - `createFileSnapshotReader`/`createFileSnapshotWriter` read and download JSON files.
 - `createTransferCodec` encodes JSON as gzip + base64url with a configurable prefix and invalid-input message.
 - `createClipboardTransport` composes a transfer-code codec with the clipboard.

@@ -46,7 +46,7 @@ Reference: `apps/web/src/core/storage/indexed-db/database.ts`.
 - Store names, key paths, indexes, and versions are the app's physical data contract.
 - `parse` is optional; supply a Zod `schema.parse` (or any parser) to validate records on read. Parse failures reject the transaction.
 - Wrap `new IndexedDbDatabase(definition, options)` in an app factory (twig.log: `createAppDatabase`) so tests can override `databaseName`, `now`, `createId`, and `onWrite`.
-- `upgrade` runs after missing stores/indexes are auto-created and receives `{ database, transaction, oldVersion, newVersion, stores }` for custom migrations. Changing an existing store's key path still requires explicit delete/recreate migration logic in `upgrade`.
+- `upgrade` runs after missing stores/indexes are auto-created and receives `{ database, transaction, oldVersion, newVersion, stores }` for custom migrations. After `upgrade`, the declared schema is validated; changing an existing store's key path, auto-increment flag, or index definition requires explicit delete/recreate migration logic in `upgrade`, otherwise the upgrade aborts with a schema conflict error.
 
 ### App-owned ports and store wrappers
 
@@ -140,7 +140,7 @@ Keep app prefix/messages/capability in the app and delegate mechanics:
 
 - `core/transports/transfer-code.ts`: `createTransferCodec({ prefix, invalidMessage })`.
 - `core/transports/clipboard.ts`: `createClipboardTransport({ codec, clipboard, readError, emptyError, carriesSecrets: true })`.
-- `core/transports/file.ts`: `createFileSnapshotReader(file, { invalidJsonMessage, carriesSecrets: true })` and `createFileSnapshotWriter({ filename, save, carriesSecrets: true })`.
+- `core/transports/file.ts`: `createFileSnapshotReader(file, { invalidJsonMessage, carriesSecrets: true })` and `createFileSnapshotWriter({ filename, save, carriesSecrets: true })`; `carriesSecrets` is required.
 - `core/transports/types.ts`: app-specific typing, e.g. `SnapshotWriter = RawSnapshotWriter<StorageSnapshot>`.
 - `GistRawTransport`/fetch/auth remain app-owned and declare `carriesSecrets: false` (`core/transports/gist.ts`).
 - Package `downloadTextFile` is reused by backup export and twig.log's Trends CSV export.

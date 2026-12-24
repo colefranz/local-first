@@ -55,6 +55,23 @@ describe('key-value stores', () => {
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
   });
+
+  it('treats unreadable browser storage as unavailable', () => {
+    vi.stubGlobal('window', {
+      get localStorage() {
+        throw new Error('storage blocked');
+      },
+    });
+
+    try {
+      const store = createLocalStorageKeyValue();
+      expect(store.get('key')).toBeNull();
+      expect(() => store.set('key', 'value')).not.toThrow();
+      expect(() => store.remove('key')).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('createJsonSettings', () => {
