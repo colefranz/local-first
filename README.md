@@ -12,7 +12,7 @@ The package contains mechanisms only. It has no app schemas, domain records, fie
 Consume the tarball attached to the matching GitHub release; the tarball already contains the built `dist/`:
 
 ```json
-"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/v0.2.0/branz-local-first-0.2.0.tgz"
+"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/0.2.0/branz-local-first-0.2.0.tgz"
 ```
 
 ## Entry points

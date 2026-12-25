@@ -9,7 +9,7 @@ Reference implementations: [boilerplate](https://github.com/colefranz/boilerplat
 Consume the tarball attached to the package's GitHub release tag:
 
 ```json
-"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/v0.2.0/branz-local-first-0.2.0.tgz"
+"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/0.2.0/branz-local-first-0.2.0.tgz"
 ```
 
 Use the matching release version in the URL when upgrading. The tarball already contains the built `dist/`.

@@ -1,6 +1,6 @@
 # Hardening plan
 
-Status: hardening complete for `0.2.0` (release tag pending). Consumed by twig.log and the boilerplate app. Boilerplate integration exposed API and boundary gaps; this plan closes them before calling the package stable.
+Status: hardening complete and released as `0.2.0`. Consumed by twig.log and the boilerplate app. Boilerplate integration exposed API and boundary gaps; this plan closes them before calling the package stable.
 
 ## Goals
 
@@ -17,11 +17,11 @@ Status: hardening complete for `0.2.0` (release tag pending). Consumed by twig.l
 ## 1. Distribution and repository hygiene
 
 - [x] Add package CI (build, tests, typecheck) in this repository (`.github/workflows/ci.yml`).
-- [ ] Create release tag matching `package.json` version. `package.json` is `0.2.0`, `INTEGRATION.md` references `v0.2.0`, and the tarball is packed; tag and GitHub release asset are pending commit/push.
+- [x] Create release tag matching `package.json` version. Release `0.2.0` and asset `branz-local-first-0.2.0.tgz` are published.
 - [x] Choose release channel: tagged GitHub release tarball (`branz-local-first-0.2.0.tgz`), not npm publish.
 - [x] If staying on git dependencies temporarily, document the npm SSH→HTTPS rewriting workaround and commit-pin policy. Not applicable: consumers use the release tarball URL and CI git rewriting is removed.
 - [x] Update boilerplate and twig.log from commit pins to the release version and remove `git config insteadOf` CI workarounds.
-- [ ] Add a minimal runnable example or verify the boilerplate's setup instructions against a clean clone. Package tarball install is verified in a scratch project; clean-clone install waits on the published release asset.
+- [x] Add a minimal runnable example or verify the boilerplate's setup instructions against a clean clone. Clean-clone `npm ci` from the published `0.2.0` release tarball verified for boilerplate and twig.log.
 
 ## 2. Fix known defects
 
@@ -76,7 +76,7 @@ The largest remaining duplication: boilerplate `core/snapshot/snapshot.ts` (~385
 
 ## 8. Downstream adoption and verification
 
-- [ ] Publish/tag new package version. Version is bumped to `0.2.0` and the tarball is packed; commit/push and GitHub tag/release remain.
+- [x] Publish/tag new package version. Release `0.2.0` and asset `branz-local-first-0.2.0.tgz` are published.
 - [x] Migrate twig.log and remove local workarounds; run full test, typecheck, lint, and production build.
 - [x] Migrate boilerplate and remove workarounds; run full unit, e2e, lint, format, typecheck, and build checks.
 - [x] Update both `ARCHITECTURE.md` files and package `README.md`/`INTEGRATION.md`.
@@ -114,8 +114,8 @@ npm run test:e2e
 
 ## Open decisions
 
-- Distribution: tagged GitHub release tarball at `v0.2.0` (no npm publish); consumers pin the release URL and lockfile integrity.
+- Distribution: tagged GitHub release tarball at `0.2.0` (no npm publish); consumers pin the release URL and lockfile integrity.
 - Snapshot boundary: `createSnapshotEngine` and `createRestoreController` live in `@branz/local-first/snapshot`; schemas, merge/secret policy, messages, and React wiring stay app-owned.
 - Write notifications: `write` accepts `{ origin, notify }`; `onWrite` emits `{ stores, origin }`.
 - Typed errors: `BackupError` and `SettingsError` use reason unions with `isBackupError`/`isSettingsError`; apps supply messages.
-- Release timing: `v0.2.0` is versioned and packed locally; creating the tag and GitHub release requires commit/push write access.
+- Release timing: the `0.2.0` release tarball is published; both consumers passed clean-clone `npm ci` and full local verification before push.
