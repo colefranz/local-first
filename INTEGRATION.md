@@ -1,188 +1,242 @@
 # Integrating `@branz/local-first`
 
-Reference implementation: [twig.log](https://github.com/colefranz/twig.log) (`apps/web`). The app owns domain schemas, records, keys, merge rules, secret policy, and sync. The package owns storage/settings/backup mechanisms only.
+Minimal copy-paste setup for a local-first browser app. The app owns domain schemas, records, keys, messages, merge rules, secret policy, sync, and auth. The package owns storage, settings, snapshot lifecycle, restore state, and backup transport mechanisms.
+
+Reference implementations: [boilerplate](https://github.com/colefranz/boilerplate) and [twig.log](https://github.com/colefranz/twig.log).
 
 ## 1. Install and build order
 
-Install from git at a tag or commit:
+Consume the tarball attached to the package's GitHub release tag:
 
 ```json
-"@branz/local-first": "git+https://github.com/colefranz/local-first.git#v0.1.0"
+"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/v0.2.0/branz-local-first-0.2.0.tgz"
 ```
 
-- Git installs run the package's `prepare` script (`npm run build`), so `dist` does not need to be committed.
-- `npm ci` builds the git dependency automatically.
-- In an app workspace, build any app contracts before the app and run app tests after install.
-- Reference: twig.log's root `package.json`, `.github/workflows/deploy-pages.yml`, and `apps/web/playwright.config.ts`.
+Use the matching release version in the URL when upgrading. The tarball already contains the built `dist/`.
 
-Keep the package free of React, Next, Zod, app names, store names, storage keys, error messages, and merge/secret policies.
+In an app workspace, build any app contracts package before the app. Reference: `boilerplate` root `package.json`, `apps/web/package.json`, and `.github/workflows/deploy-pages.yml`.
 
-## 2. Storage layer
+Keep the package free of React, Next, Zod, app names, store names, storage keys, user-facing messages, and merge/secret policies.
 
-### App-owned database definition
+## 2. Minimal setup
 
-Define app records and their codecs in the app, then describe the physical schema with `defineDatabase`:
+### 2.1 Define the database and storage
 
 ```ts
-import { defineDatabase } from '@branz/local-first/storage';
+// storage.ts
+import { createDatabase, defineDatabase } from "@branz/local-first/storage";
 
-const definition = defineDatabase({
-  name: 'my-app',
-  version: 1,
-  stores: {
-    items: {
-      keyPath: 'id',
-      indexes: [{ name: 'by_updated', keyPath: 'updatedAt' }],
-      parse: (value) => itemSchema.parse(value),
-      validate: (value) => itemSchema.parse(value),
+export interface Note {
+  readonly id: string;
+  readonly text: string;
+  readonly updatedAt: string;
+}
+
+export const database = createDatabase(
+  defineDatabase({
+    name: "my-app",
+    version: 1,
+    stores: {
+      notes: {
+        keyPath: "id",
+        indexes: [{ name: "by_updated", keyPath: "updatedAt" }],
+        parse: (value) => value as Note,
+        validate: (value) => value as Note,
+      },
     },
-  },
-});
+  }),
+);
+
+await database.write(["notes"], (stores) =>
+  stores.notes.put({
+    id: crypto.randomUUID(),
+    text: "Hello",
+    updatedAt: new Date().toISOString(),
+  }),
+);
 ```
 
-Reference: `apps/web/src/core/storage/indexed-db/database.ts`.
+- Replace the `as Note` parsers with the app's schema parser (for example Zod `schema.parse`).
+- `parse` validates reads; `validate` validates/normalizes writes for `add`, `put`, and `replaceStores`.
+- `read(stores, work)` / `write(stores, work, options?)` run one IndexedDB transaction. `write` accepts `origin: 'local' | 'remote'` (default `'local'`) and `notify: false`.
+- `onWrite` fires once after a committed write with `{ stores, origin }`; subscribe via `createDatabase(definition, { onWrite })` or `database.onWrite(listener)`.
+- Do not await timers or network work inside transaction callbacks; IndexedDB auto-commits when requests finish.
+- `database.clock` provides `now`, monotonic `nextTimestamp`, and `createId`.
+- `database.readStores(names)` / `database.replaceStores(names, contents, options?)` export/replace declared stores atomically.
 
-- Store names, key paths, indexes, and versions are the app's physical data contract.
-- `defineDatabase` infers record types from `parse`/`validate` return types and index names from the `indexes` arrays. `getByIndex`/`getAllByIndex` reject unknown index names at compile time.
-- `parse` is optional; supply a Zod `schema.parse` (or any parser) to validate records on read. `validate` is optional; supply a parser to validate/normalize records before `add`, `put`, and `replaceStores`. Parse failures reject the transaction.
-- Wrap `createDatabase(definition, options)` in an app factory (twig.log: `createAppDatabase`) so tests can override `databaseName`, `now`, `createId`, and `onWrite`.
-- `upgrade` runs after missing stores/indexes are auto-created and receives `{ database, transaction, oldVersion, newVersion, stores }` for custom migrations. After `upgrade`, the declared schema is validated; changing an existing store's key path, auto-increment flag, or index definition requires explicit delete/recreate migration logic in `upgrade`, otherwise the upgrade aborts with a schema conflict error.
-
-### App-owned ports and store wrappers
-
-Keep domain-shaped ports in the app (twig.log: `core/storage/ports.ts`) and wrap package store handles in small functions (twig.log: `core/storage/indexed-db/transactions.ts`):
+### 2.2 Define the app snapshot engine
 
 ```ts
-const result = await database.read(['items'], async (stores) => {
-  const item = await stores.items.get(id);
-  const recent = await stores.items.getAllByIndex('by_updated');
-  return { item, recent };
-});
+// snapshot.ts
+import { createSnapshotEngine } from "@branz/local-first/snapshot";
+import { database, type Note } from "./storage";
 
-await database.write(['items'], async (stores) => {
-  await stores.items.put(item);
+export interface NoteSnapshot {
+  readonly version: 1;
+  readonly exportedAt: string;
+  readonly notes: readonly Note[];
+}
+
+function parseSnapshot(value: unknown): NoteSnapshot {
+  const candidate = value as Partial<NoteSnapshot> | null;
+  if (
+    !candidate ||
+    candidate.version !== 1 ||
+    typeof candidate.exportedAt !== "string" ||
+    !Array.isArray(candidate.notes)
+  ) {
+    throw new Error("Invalid backup");
+  }
+  return candidate as NoteSnapshot;
+}
+
+export const snapshots = createSnapshotEngine({
+  clock: database.clock,
+  parse: parseSnapshot,
+  normalize: (snapshot) => snapshot,
+  exportLocal: async (exportedAt) => ({
+    version: 1 as const,
+    exportedAt,
+    notes: (await database.readStores(["notes"])).notes,
+  }),
+  equal: (left, right) =>
+    JSON.stringify(left.notes) === JSON.stringify(right.notes),
+  reconcile: (_local, incoming) => incoming,
+  forTransport: (snapshot) => snapshot,
+  replaceLocal: (snapshot, { origin }) =>
+    database.replaceStores(["notes"], { notes: snapshot.notes }, { origin }),
+  stage: (snapshot) => ({ snapshot }),
+  outcome: (snapshot) => ({ count: snapshot.notes.length }),
+  event: (snapshot, outcome) => ({ snapshot, outcome }),
 });
 ```
 
-- `read(stores, work)` and `write(stores, work, options?)` each run one IndexedDB transaction. Request only the stores you use.
-- `write` options: `origin: 'local' | 'remote'` (default `'local'`) and `notify: false` to suppress write notifications. `replaceStores` accepts the same options.
-- Store handles: `get`, `getAll`, `getAllKeys`, `getByIndex`, `getAllByIndex`, `add`, `put`, `delete`, `clear`, `count`.
-- Index range queries and `delete` accept `IDBKeyRange` (twig.log uses `IDBKeyRange.bound` for person/date ranges).
-- Keep callbacks free of unrelated async work; IndexedDB transactions end when their requests complete. Awaiting timers/network work can auto-commit the transaction; the package rejects with a clear error if a request runs on an inactive transaction.
-- `onWrite` fires once after a committed write with `{ stores, origin }`, never for reads or rolled-back writes. Subscribe with the constructor option or `database.onWrite(listener)`; listener failures are isolated.
-- `database.clock` gives `now`, monotonic `nextTimestamp`, and `createId`; inject `now`/`createId` for deterministic tests.
-- Compose stores in `createStorageFromDatabase` and expose `createIndexedDbStorage` for tests/adapters (twig.log: `core/storage/indexed-db/storage.ts`).
+- The engine timestamps exports, parses/normalizes validation and staging, orders apply writes/outcomes/events, isolates applied-event listener failures, and exposes `subscribe`.
+- `parse` and `normalize` replace the example check with the app's schema and migration/repair policy.
+- `reconcile`, `forTransport` (secret projection), `stage` payload/counts/diff/warnings, `outcome`, and `event` are app-owned callbacks.
+- `replaceLocal` receives `{ origin }`; map app apply options with `writeOrigin` when needed; it defaults to `'remote'`.
+- `createSnapshotEvents` is available from `@branz/local-first/snapshot` and re-exported from `@branz/local-first/backup`.
 
-### Snapshot storage
+### 2.3 Add the framework-agnostic restore controller
 
-Twig.log stores ledger records plus settings in one database and exposes `SnapshotStore.readAll`/`writeAll` (twig.log: `core/storage/indexed-db/snapshot-store.ts`). Use `database.read`/`write` with all relevant store handles when one atomic read/replace spans stores. For plain store sets without special settings coupling, `database.readStores(names)` and `database.replaceStores(names, contents)` are the generic helpers.
+```ts
+// restore-messages.ts
+import type { RestoreMessages } from "@branz/local-first/snapshot";
 
-Twig.log's `writeAll` intentionally preserves the local Gemini key when an incoming snapshot omits it. That is app policy, not package behavior.
+export const RESTORE_MESSAGES: RestoreMessages = {
+  stage: "This backup could not be read.",
+  apply: "This backup could not be restored.",
+  generic: "Something went wrong.",
+  success: "Backup restored.",
+};
 
-### Tests
+export function restoreErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message.trim().length > 0
+    ? error.message
+    : fallback;
+}
+```
 
-- Import `fake-indexeddb/auto` in Vitest specs.
-- Pin the physical schema against a fixture and verify transaction atomicity, indexes, ranges, key preservation, and `onWrite` behavior.
-- Reference: `apps/web/src/core/storage/indexed-db/storage.spec.ts`, `v2-fixture.ts`, `lib/storage/indexed-db/indexed-db-storage-adapter.spec.ts`.
+```ts
+// restore.ts
+import { createRestoreController } from "@branz/local-first/snapshot";
+import { RESTORE_MESSAGES, restoreErrorMessage } from "./restore-messages";
+import { snapshots } from "./snapshot";
 
-## 3. React/app runtime wiring
+export const restore = createRestoreController({
+  snapshot: {
+    stage: (value) => snapshots.stage(value),
+    apply: (staged) => snapshots.apply(staged.snapshot),
+  },
+  messages: RESTORE_MESSAGES,
+  errorMessage: restoreErrorMessage,
+});
+```
 
-Create one runtime per app (twig.log: `lib/storage/indexed-db/indexed-db-storage-adapter.ts`):
+- `runStage(readRaw, options?)` reads and stages a payload, setting `busy: 'staging'`, error/notice/source transitions, and stale-request protection.
+- `apply()` resolves `true` only after a successful commit; failures retain the staged snapshot and error for retry.
+- `fail(error, fallback?)` surfaces non-restore errors while idle; `reset()` cancels/clears; `dispose()` invalidates pending work on unmount.
+- The package exports no default user-facing messages. Replace `restoreErrorMessage` with mapping over the app's typed error codes so internal errors never leak.
+- Keep React integration in the app: subscribe with `useSyncExternalStore`, create the controller per runtime with `useMemo`, and call `dispose()` on unmount.
 
-1. Build one database via the app factory.
-2. Build the app `Storage` over it.
-3. Build the app `Snapshot` module over `{ storage }`.
-4. Assemble the app-facing adapter/facade.
+### 2.4 Wire transports and UI
 
-Pass `onWrite` into the database/runtime when local writes must notify another subsystem (twig.log: `SyncProvider` wires it to `syncEngine.markDirty()` only when `event.origin === 'local'`).
+```ts
+import { createFileSnapshotReader } from "@branz/local-first/backup";
+import { restore } from "./restore";
 
-`StorageProvider` (twig.log: `lib/storage/storage-context.tsx`):
+export async function importFile(file: File): Promise<void> {
+  const reader = createFileSnapshotReader(file, {
+    invalidJsonMessage: "This file is not valid JSON.",
+    readErrorMessage: "The backup file could not be read.",
+    carriesSecrets: true,
+  });
 
-- Creates the runtime once with `useState(() => createIndexedDbRuntime())`.
-- Exposes adapter and snapshot contexts/hooks.
-- Subscribes once to snapshot applied events to refresh cached secrets and call `queryClient.invalidateQueries()`.
-- Hydrates any IndexedDB-backed secrets/settings once on mount.
+  await restore.runStage(() => reader.readRaw(), {
+    fallback: "This backup could not be read.",
+    source: "Backup file",
+  });
+}
+```
 
-Provider order in twig.log (`app/providers.tsx`): `QueryClientProvider` -> `SyncProvider` -> `ThemeProvider` -> `CssBaseline` + `ServiceWorkerRegistrar` + children. `SyncProvider` wraps `StorageProvider` and optional offline-queue provider.
+- `createFileSnapshotReader` / `createFileSnapshotWriter` read and download JSON; `createTransferCodec({ prefix, invalidMessage })` and `createClipboardTransport({ codec, ...messages, carriesSecrets })` move transfer codes.
+- `carriesSecrets` is required; declare capability per transport and strip secrets in the snapshot `forTransport` callback when `capability.carriesSecrets` is `false`.
+- Transport failures throw `BackupError` with a typed `reason`, app-supplied message, and optional `cause`; map reasons to app error codes instead of parsing strings.
+- Reuse package `downloadTextFile` for browser downloads.
 
-## 4. Settings (`@branz/local-first/settings`)
+### 2.5 Add device-local settings
 
-Use device-local settings for non-backup configuration; keep backupable records in IndexedDB.
+```ts
+import {
+  createJsonSettings,
+  createLocalStorageKeyValue,
+} from "@branz/local-first/settings";
 
-- `createLocalStorageKeyValue(options?)` resolves `window.localStorage` lazily, reuses one adapter, and throws `SettingsError('storage-unavailable')` when storage is missing or blocked. Pass `storage` to use an explicit `Storage`-like object; do not wrap the adapter in app-specific guarded storage.
-- `createWebStorageKeyValue(storage)` adapts any `Storage`-like object, wraps read/write failures as `SettingsError` (`storage-read`/`storage-write` with `cause`), and notifies same-storage subscribers plus cross-tab `storage` events on successful changes.
-- `createJsonSettings({ store, key, fallback, parse, serialize? })` reads/writes JSON with a parser; missing/malformed values return `fallback`, while storage failures propagate. When `store` is a `SubscribableKeyValueStore`, the returned settings expose `subscribe(listener)`; plain stores return `JsonSettings` without `subscribe`. Keys and parsers belong to the app.
-- `SettingsError` carries a typed `reason` (`storage-unavailable`, `storage-read`, `storage-write`) and optional `cause`; use `isSettingsError` to narrow it and map to app messages. The package supplies no default user-facing messages.
-- Twig.log identity markers use `createLocalStorageKeyValue` directly (`core/identity/browser.ts`) and treat `SettingsError` as unavailable; identity keys/events are app-owned.
-- Twig.log cloud connection metadata uses `createJsonSettings` + Zod schema + frozen default (`lib/sync/cloud-backup-settings.ts`); reads fall back when storage is unavailable, and the UI maps write failures to an app message.
-- Twig.log GitHub token uses `createJsonSettings<StoredToken | null>` (`lib/sync/gist-auth.ts`) and catches `SettingsError` around optional token storage.
-- Boilerplate settings use `createLocalStorageKeyValue({ storage })` directly and catch `SettingsError` in its settings store instead of maintaining a guarded storage wrapper.
-- Legacy app-specific migrations (twig.log's `branz_gemini_api_key` move) stay in the app.
+const settings = createJsonSettings({
+  store: createLocalStorageKeyValue(),
+  key: "my-settings",
+  fallback: { enabled: false },
+  parse: (value) => value as { enabled: boolean },
+});
 
-## 5. Backup and restore (`@branz/local-first/backup`)
+settings.write({ enabled: true });
+```
 
-### App-owned snapshot policy with package lifecycle
+- Keep non-backup configuration in `localStorage`; keep backupable records in IndexedDB.
+- `createLocalStorageKeyValue` throws `SettingsError('storage-unavailable')` when storage is missing or blocked; catch `SettingsError` and map its `reason` to app messages.
+- `createJsonSettings` returns fallback for missing/malformed values and propagates storage failures; subscribable stores expose `settings.subscribe(listener)`.
 
-Build the Snapshot module with `createSnapshotEngine` from `@branz/local-first/snapshot` (boilerplate and twig.log: `core/snapshot/snapshot.ts`). The app owns the wire shape and policy callbacks; the engine owns lifecycle scaffolding:
+## 3. App wiring checklist
 
-- Engine: `exportLocal` timestamping via `clock.nextTimestamp()`, `validate`/`normalize` orchestration, optional `validationCeiling` context (`{ now }`), `stage` parsing, `apply` write → outcome → event → notification ordering, isolated applied-event listeners, and subscriptions.
-- App callbacks: `parse` (schema parse + app error), `normalize`, `exportLocal(exportedAt)` wire shape, `replaceLocal(snapshot, { origin })`, `equal`, `reconcile`, `forTransport` secret projection, `stage` payload/counts/diff/warnings, `outcome`, `event`, and optional `writeOrigin` mapping (defaults to `'remote'`).
-- Boilerplate uses `validationCeiling` with `storage.clock.nextTimestamp()`, remote-origin writes, item counts/changes/warnings, and `apply` for restore.
-- Twig.log uses `writeOrigin` to map `{ dirty }` to `'local' | 'remote'`, extends `keyPolicy` with `hasKey`, and keeps its person/log/catalog merge and normalization policy in the app.
-- `createSnapshotEvents` now lives in `@branz/local-first/snapshot` and is re-exported from `@branz/local-first/backup`; `emit` awaits listeners in order and isolates listener failures.
+1. Build one database, storage module, and snapshot engine per app runtime.
+2. Expose them through one provider; create the restore controller per mounted flow with `useMemo` and dispose on unmount.
+3. Subscribe once to snapshot applied events for cache invalidation and secret refresh.
+4. Refresh caches on storage `onWrite` only when `event.origin === 'local'`.
+5. Keep merge, normalization, secret projection, sync scheduling, auth, and all user-facing messages in the app.
+6. Keep app tests around schema fixtures, transaction atomicity, key preservation, `onWrite`, and restore/apply behavior; keep package mechanism tests in the package.
 
-Session decision: the package intentionally has no merge helper. Reconciliation and secret policy are app logic.
+## 4. Optional cloud sync (app-owned)
 
-### Transports are thin app wrappers
+Twig.log keeps sync outside the package: `core/sync` orchestrates debounce/online retry, dirty generation, connection metadata, and remote-newer checks through the app Snapshot module and a raw transport. User restores write with `origin: 'local'` / `dirty: true`; remote applies write with `origin: 'remote'` / `dirty: false` to avoid upload loops. The package has no sync, auth, or Gist code.
 
-Keep app prefix/messages/capability in the app and delegate mechanics:
+## 5. Verification
 
-- `core/transports/transfer-code.ts`: `createTransferCodec({ prefix, invalidMessage })`.
-- `core/transports/clipboard.ts`: `createClipboardTransport({ codec, clipboard, readError, emptyError, unavailableError, writeError, carriesSecrets: true })`.
-- `core/transports/file.ts`: `createFileSnapshotReader(file, { invalidJsonMessage, readErrorMessage, carriesSecrets: true })` and `createFileSnapshotWriter({ filename, save, writeErrorMessage, carriesSecrets: true })`; `carriesSecrets` is required.
-- `core/transports/types.ts`: app-specific typing, e.g. `SnapshotWriter = RawSnapshotWriter<StorageSnapshot>`.
-- `GistRawTransport`/fetch/auth remain app-owned and declare `carriesSecrets: false` (`core/transports/gist.ts`).
-- Package `downloadTextFile` is reused by backup export and twig.log's Trends CSV export.
-- Transport failures throw `BackupError` with a typed `reason` and the app-supplied message. Map `reason` to app error codes/messages instead of matching message strings; use `isBackupError` or `instanceof BackupError`. The package supplies no default user-facing messages.
-
-### Restore UI flow
-
-Twig.log's reference flow:
-
-1. Read raw payload from file/clipboard transport.
-2. `snapshot.stage(raw)`; on failure show app message.
-3. One confirm dialog (`RestoreSnapshotDialog`) showing staged counts.
-4. `snapshot.replace(staged.snapshot)` via mutation.
-5. Applied event refreshes secrets and invalidates React Query caches.
-6. Files: `hooks/useSnapshotRestore.ts`, `components/DataBackupSection.tsx`, `components/TransferImportSection.tsx`, `components/RestoreSnapshotDialog.tsx`.
-
-## 6. Optional cloud sync (app-owned)
-
-Twig.log sync is orchestration only and lives outside the package:
-
-- `core/sync/sync-engine.ts`: schedule/debounce/online retry, dirty generation, connection metadata, remote newer check.
-- It calls the app Snapshot module for export/validate/reconcile/equal/key policy/apply and a raw transport for bytes.
-- `onWrite` -> `markDirty()` only for `origin === 'local'`; remote applies write with `origin: 'remote'`, so no `applyingRemote` guard is needed.
-- User restores use `dirty: true` (local write); remote applies use `dirty: false` (remote write) to avoid upload loops.
-- Connection settings/token use package settings adapters; GitHub API/auth stay app-owned.
-- Reference: `core/sync/*`, `lib/sync/*`, `SyncProvider`.
-
-A future boilerplate should leave sync out unless desired; the package has no sync/auth/Gist code.
-
-## 7. Invariants and verification
-
-- One snapshot contract and one merge rule per app; transports move bytes only.
-- Transport capability (`carriesSecrets`) drives app redaction policy.
-- Dirty semantics live at the Snapshot/Sync seam.
-- Snapshot applied side effects happen once, through the applied-event subscription.
-- Storage stays physical; record/domain semantics live in app core modules.
-- Package stays domain-free.
-
-Verification commands in twig.log:
+Package repository:
 
 ```bash
 npm test
-npx tsc --noEmit -p apps/web/tsconfig.json
+npm run build
+npm pack --dry-run
+```
+
+App repository (replace names with app workspace scripts):
+
+```bash
+npm test
 npm run lint -w web
+npx tsc --noEmit -p apps/web/tsconfig.json
+npm run format:check
 npm run build
 ```
+
+Run the app's E2E suite when it has one (boilerplate: `npm run test:e2e`).

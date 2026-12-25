@@ -1,6 +1,6 @@
 # Hardening plan
 
-Status: first pass complete (`0.1.0`, commit `83162ca`). Consumed by twig.log and the boilerplate app. Boilerplate integration exposed API and boundary gaps; this plan closes them before calling the package stable.
+Status: hardening complete for `0.2.0` (release tag pending). Consumed by twig.log and the boilerplate app. Boilerplate integration exposed API and boundary gaps; this plan closes them before calling the package stable.
 
 ## Goals
 
@@ -16,12 +16,12 @@ Status: first pass complete (`0.1.0`, commit `83162ca`). Consumed by twig.log an
 
 ## 1. Distribution and repository hygiene
 
-- [ ] Add package CI (build, tests, typecheck) in this repository.
-- [ ] Create release tag matching `package.json` version; `INTEGRATION.md` currently references `v0.1.0`, which does not exist.
-- [ ] Choose release channel: publish to npm (`@branz/local-first`, semver) or publish a tagged GitHub release artifact. Prefer npm.
-- [ ] If staying on git dependencies temporarily, document the npm SSH→HTTPS rewriting workaround and commit-pin policy.
-- [ ] Update boilerplate and twig.log from commit pins to the release version and remove `git config insteadOf` CI workarounds.
-- [ ] Add a minimal runnable example or verify the boilerplate's setup instructions against a clean clone.
+- [x] Add package CI (build, tests, typecheck) in this repository (`.github/workflows/ci.yml`).
+- [ ] Create release tag matching `package.json` version. `package.json` is `0.2.0`, `INTEGRATION.md` references `v0.2.0`, and the tarball is packed; tag and GitHub release asset are pending commit/push.
+- [x] Choose release channel: tagged GitHub release tarball (`branz-local-first-0.2.0.tgz`), not npm publish.
+- [x] If staying on git dependencies temporarily, document the npm SSH→HTTPS rewriting workaround and commit-pin policy. Not applicable: consumers use the release tarball URL and CI git rewriting is removed.
+- [x] Update boilerplate and twig.log from commit pins to the release version and remove `git config insteadOf` CI workarounds.
+- [ ] Add a minimal runnable example or verify the boilerplate's setup instructions against a clean clone. Package tarball install is verified in a scratch project; clean-clone install waits on the published release asset.
 
 ## 2. Fix known defects
 
@@ -69,18 +69,18 @@ The largest remaining duplication: boilerplate `core/snapshot/snapshot.ts` (~385
 
 ## 7. App integration template
 
-- [ ] Decide whether headless restore state machine belongs in the package or stays in boilerplate.
-- [ ] Keep React runtime/provider/query-invalidation patterns in boilerplate (or a separate optional package), not the core package.
-- [ ] Document the minimal setup path with working code; current `INTEGRATION.md` describes architecture and twig.log paths rather than a copy-paste setup.
-- [ ] Ensure boilerplate does not duplicate package helpers (`downloadTextFile`, write notification, error mapping).
+- [x] Decide whether headless restore state machine belongs in the package or stays in boilerplate. Moved to `@branz/local-first/snapshot` as `createRestoreController`; boilerplate and twig.log both use it. Apps supply messages and error mapping.
+- [x] Keep React runtime/provider/query-invalidation patterns in boilerplate (or a separate optional package), not the core package. React hooks (`useSnapshotRestore`), providers, and Query invalidation remain app adapters.
+- [x] Document the minimal setup path with working code; `INTEGRATION.md` now leads with a copy-paste storage/snapshot/restore/transports/settings recipe.
+- [x] Ensure boilerplate does not duplicate package helpers (`downloadTextFile`, write notification, error mapping). `downloadTextFile` and write notifications reuse the package; app error mapping stays app-owned by design.
 
 ## 8. Downstream adoption and verification
 
-- [ ] Publish/tag new package version.
-- [ ] Migrate twig.log and remove local workarounds; run full test, typecheck, lint, and production build.
-- [ ] Migrate boilerplate and remove workarounds; run full unit, e2e, lint, format, typecheck, and build checks.
-- [ ] Update both `ARCHITECTURE.md` files and package `README.md`/`INTEGRATION.md`.
-- [ ] Update `ROADMAP.md` checkboxes and record open decisions.
+- [ ] Publish/tag new package version. Version is bumped to `0.2.0` and the tarball is packed; commit/push and GitHub tag/release remain.
+- [x] Migrate twig.log and remove local workarounds; run full test, typecheck, lint, and production build.
+- [x] Migrate boilerplate and remove workarounds; run full unit, e2e, lint, format, typecheck, and build checks.
+- [x] Update both `ARCHITECTURE.md` files and package `README.md`/`INTEGRATION.md`.
+- [x] Update `ROADMAP.md` checkboxes and record open decisions.
 
 ## Verification
 
@@ -114,8 +114,8 @@ npm run test:e2e
 
 ## Open decisions
 
-- npm publish vs tagged GitHub release/tarball.
-- Exact snapshot engine boundary: how much lifecycle lives in package while keeping schema/merge/secret policy app-owned.
-- Write notification API shape (transaction options vs event payload).
-- Whether typed storage errors should use classes, reason unions, or error factories.
-- Timing/versioning of consumer upgrades; both apps are already built on `0.1.0` commit pin.
+- Distribution: tagged GitHub release tarball at `v0.2.0` (no npm publish); consumers pin the release URL and lockfile integrity.
+- Snapshot boundary: `createSnapshotEngine` and `createRestoreController` live in `@branz/local-first/snapshot`; schemas, merge/secret policy, messages, and React wiring stay app-owned.
+- Write notifications: `write` accepts `{ origin, notify }`; `onWrite` emits `{ stores, origin }`.
+- Typed errors: `BackupError` and `SettingsError` use reason unions with `isBackupError`/`isSettingsError`; apps supply messages.
+- Release timing: `v0.2.0` is versioned and packed locally; creating the tag and GitHub release requires commit/push write access.

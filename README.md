@@ -1,8 +1,16 @@
 # @branz/local-first
 
-Framework-agnostic primitives for local-first browser apps: typed IndexedDB storage, key-value settings, and backup transports.
+Framework-agnostic primitives for local-first browser apps: typed IndexedDB storage, key-value settings, snapshot lifecycle, and backup transports.
 
 The package contains mechanisms only. It has no app schemas, domain records, field names, merge rules, or secret policy. Apps supply schemas, codecs, reconciliation, and redaction through callbacks.
+
+## Install
+
+Consume the tarball attached to the matching GitHub release; the tarball already contains the built `dist/`:
+
+```json
+"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/v0.2.0/branz-local-first-0.2.0.tgz"
+```
 
 ## Entry points
 
@@ -18,7 +26,7 @@ import { ... } from '@branz/local-first/backup';
 Define store shapes and optional record parsers, then read or write inside typed transactions.
 
 ```ts
-import { createDatabase, defineDatabase } from '@branz/local-first/storage';
+import { createDatabase, defineDatabase } from "@branz/local-first/storage";
 
 interface Note {
   id: string;
@@ -28,12 +36,12 @@ interface Note {
 
 const database = createDatabase(
   defineDatabase({
-    name: 'notes',
+    name: "notes",
     version: 1,
     stores: {
       notes: {
-        keyPath: 'id',
-        indexes: [{ name: 'by_updated', keyPath: 'updatedAt' }],
+        keyPath: "id",
+        indexes: [{ name: "by_updated", keyPath: "updatedAt" }],
         parse: (value) => value as Note,
         validate: (value) => value as Note,
       },
@@ -46,16 +54,16 @@ const database = createDatabase(
   },
 );
 
-await database.write(['notes'], (stores) =>
+await database.write(["notes"], (stores) =>
   stores.notes.put({
-    id: '1',
-    text: 'Hello',
+    id: "1",
+    text: "Hello",
     updatedAt: new Date().toISOString(),
   }),
 );
 
-const recent = await database.read(['notes'], (stores) =>
-  stores.notes.getAllByIndex('by_updated'),
+const recent = await database.read(["notes"], (stores) =>
+  stores.notes.getAllByIndex("by_updated"),
 );
 ```
 
@@ -75,11 +83,11 @@ const recent = await database.read(['notes'], (stores) =>
 import {
   createJsonSettings,
   createLocalStorageKeyValue,
-} from '@branz/local-first/settings';
+} from "@branz/local-first/settings";
 
 const settings = createJsonSettings({
   store: createLocalStorageKeyValue(),
-  key: 'my-settings',
+  key: "my-settings",
   fallback: { enabled: false },
   parse: (value) => value as { enabled: boolean },
 });
@@ -98,7 +106,7 @@ settings.clear();
 ## Snapshot
 
 ```ts
-import { createSnapshotEngine } from '@branz/local-first/snapshot';
+import { createSnapshotEngine } from "@branz/local-first/snapshot";
 
 const snapshots = createSnapshotEngine({
   clock: storage.clock,
@@ -122,6 +130,40 @@ await snapshots.apply(raw);
 - Apps supply schema parsing, wire shape and export/replace, equality, merge/reconcile, secret projection (`forTransport`), stage payload/counts/diff/warnings, apply outcome/event shape, and optional `writeOrigin` mapping (`'remote'` by default).
 - `createSnapshotEvents` is exported from `@branz/local-first/snapshot` and re-exported from `@branz/local-first/backup`; listener failures are isolated and later listeners still run.
 
+### Restore controller
+
+```ts
+import { createRestoreController } from "@branz/local-first/snapshot";
+
+const restore = createRestoreController({
+  snapshot: {
+    stage: (value) => snapshots.stage(value),
+    apply: (staged) => snapshots.apply(staged.snapshot),
+  },
+  messages: {
+    stage: "This backup could not be read.",
+    apply: "This backup could not be restored.",
+    generic: "Something went wrong.",
+    success: "Backup restored.",
+  },
+  errorMessage: (error, fallback) =>
+    error instanceof AppError && error.message.trim().length > 0
+      ? error.message
+      : fallback,
+});
+
+restore.subscribe(render);
+await restore.runStage(() => reader.readRaw(), {
+  fallback: "This backup could not be read.",
+  source: "Backup file",
+});
+const applied = await restore.apply();
+```
+
+- `createRestoreController` is a framework-agnostic restore state machine with `idle`/`staging`/`applying` states, staged payload, error/notice/source, stale-request protection, and subscriptions.
+- `runStage(readRaw, options)` reads and stages the payload; `apply()` commits the staged restore and resolves `true` only on success, retaining the staged payload on failure for retry. `fail`, `reset`, and `dispose` cover export errors, cancellation, and unmount cleanup.
+- Apps supply all messages and the error-to-message mapper (`errorMessage`); the package exports no default user-facing strings. React adapters stay in apps (boilerplate `hooks/useSnapshotRestore.ts`, twig.log `hooks/useSnapshotRestore.ts`).
+
 ## Backup
 
 ```ts
@@ -131,30 +173,30 @@ import {
   createFileSnapshotWriter,
   createSnapshotEvents,
   createTransferCodec,
-} from '@branz/local-first/backup';
+} from "@branz/local-first/backup";
 
 const codec = createTransferCodec({
-  prefix: 'myapp1.',
-  invalidMessage: 'This is not a valid transfer code.',
+  prefix: "myapp1.",
+  invalidMessage: "This is not a valid transfer code.",
 });
 
 const reader = createFileSnapshotReader(file, {
-  invalidJsonMessage: 'This file is not valid JSON.',
-  readErrorMessage: 'The file could not be read.',
+  invalidJsonMessage: "This file is not valid JSON.",
+  readErrorMessage: "The file could not be read.",
   carriesSecrets: true,
 });
 const writer = createFileSnapshotWriter({
-  filename: 'backup.json',
-  writeErrorMessage: 'The backup could not be saved.',
+  filename: "backup.json",
+  writeErrorMessage: "The backup could not be saved.",
   carriesSecrets: true,
 });
 const transport = createClipboardTransport({
   codec,
   carriesSecrets: true,
-  readError: 'Couldn’t read the clipboard.',
-  emptyError: 'The clipboard is empty.',
-  unavailableError: 'Clipboard is not available.',
-  writeError: 'Couldn’t write to the clipboard.',
+  readError: "Couldn’t read the clipboard.",
+  emptyError: "The clipboard is empty.",
+  unavailableError: "Clipboard is not available.",
+  writeError: "Couldn’t write to the clipboard.",
 });
 ```
 
