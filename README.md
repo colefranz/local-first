@@ -9,6 +9,7 @@ The package contains mechanisms only. It has no app schemas, domain records, fie
 ```ts
 import { ... } from '@branz/local-first/storage';
 import { ... } from '@branz/local-first/settings';
+import { ... } from '@branz/local-first/snapshot';
 import { ... } from '@branz/local-first/backup';
 ```
 
@@ -93,6 +94,33 @@ settings.clear();
 - `createLocalStorageKeyValue(options?)` resolves `window.localStorage` lazily, reuses one adapter, and throws `SettingsError('storage-unavailable')` when storage is missing or blocked instead of silently no-oping. Pass `storage` to use an explicit `Storage`-like object.
 - `createJsonSettings` parses stored JSON with a supplied parser and returns the fallback for missing or malformed values; storage failures propagate. When the store is subscribable, the returned settings expose `subscribe(listener)`.
 - `SettingsError` carries a typed `reason` (`storage-unavailable`, `storage-read`, `storage-write`) and optional `cause`; use `isSettingsError` to narrow it. Apps supply user-facing messages.
+
+## Snapshot
+
+```ts
+import { createSnapshotEngine } from '@branz/local-first/snapshot';
+
+const snapshots = createSnapshotEngine({
+  clock: storage.clock,
+  parse: (value) => schema.parse(value),
+  normalize: (snapshot) => snapshot,
+  exportLocal: async (exportedAt) => ({ ...contents, version: 1, exportedAt }),
+  equal: (left, right) => left.version === right.version,
+  reconcile: (local, incoming) => local,
+  forTransport: (snapshot, capability) => snapshot,
+  replaceLocal: (snapshot, options) => saveLocalSnapshot(snapshot, options),
+  stage: (snapshot) => ({ snapshot }),
+  outcome: (snapshot) => ({ count: snapshot.items.length }),
+  event: (snapshot, outcome) => ({ snapshot, outcome }),
+});
+
+const staged = await snapshots.stage(raw);
+await snapshots.apply(raw);
+```
+
+- `createSnapshotEngine` owns export timestamping, validate/normalize orchestration, optional validation-ceiling context, staged parsing, apply write/outcome/event ordering, isolated applied-event notifications, and subscriptions.
+- Apps supply schema parsing, wire shape and export/replace, equality, merge/reconcile, secret projection (`forTransport`), stage payload/counts/diff/warnings, apply outcome/event shape, and optional `writeOrigin` mapping (`'remote'` by default).
+- `createSnapshotEvents` is exported from `@branz/local-first/snapshot` and re-exported from `@branz/local-first/backup`; listener failures are isolated and later listeners still run.
 
 ## Backup
 

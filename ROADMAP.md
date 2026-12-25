@@ -62,10 +62,10 @@ Status: first pass complete (`0.1.0`, commit `83162ca`). Consumed by twig.log an
 
 The largest remaining duplication: boilerplate `core/snapshot/snapshot.ts` (~385 lines) and twig.log `core/snapshot/snapshot.ts` (~408 lines) repeat export, validate, normalize, stage/diff, counts, apply, subscriptions, and validation ceiling.
 
-- [ ] Design an optional schema-agnostic snapshot engine (likely `@branz/local-first/snapshot`) parameterized by app callbacks for schema parse/normalize, storage read/replace, merge/reconcile, equality, and secret projection.
-- [ ] Keep merge/redaction policy and wire shape app-owned via callbacks; do not add twig.log-specific merge logic to the package.
-- [ ] Remove duplicated stage/diff/counts/apply/events scaffolding from both apps.
-- [ ] Keep `createSnapshotEvents` or absorb it into the new module; isolate listener failures consistently.
+- [x] Design an optional schema-agnostic snapshot engine (likely `@branz/local-first/snapshot`) parameterized by app callbacks for schema parse/normalize, storage read/replace, merge/reconcile, equality, and secret projection.
+- [x] Keep merge/redaction policy and wire shape app-owned via callbacks; do not add twig.log-specific merge logic to the package.
+- [x] Remove duplicated stage/diff/counts/apply/events scaffolding from both apps.
+- [x] Keep `createSnapshotEvents` or absorb it into the new module; isolate listener failures consistently. `createSnapshotEvents` now lives in `@branz/local-first/snapshot`, is re-exported from `@branz/local-first/backup`, and isolates listener failures in `emit`.
 
 ## 7. App integration template
 

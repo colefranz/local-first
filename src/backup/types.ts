@@ -1,6 +1,6 @@
-export interface SnapshotTransportCapability {
-  readonly carriesSecrets: boolean;
-}
+import type { SnapshotTransportCapability } from '../snapshot/types.js';
+
+export type { SnapshotTransportCapability } from '../snapshot/types.js';
 
 export interface SnapshotReader extends SnapshotTransportCapability {
   readRaw(): Promise<unknown>;

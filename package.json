@@ -28,6 +28,10 @@
       "types": "./dist/settings/index.d.ts",
       "default": "./dist/settings/index.js"
     },
+    "./snapshot": {
+      "types": "./dist/snapshot/index.d.ts",
+      "default": "./dist/snapshot/index.js"
+    },
     "./backup": {
       "types": "./dist/backup/index.d.ts",
       "default": "./dist/backup/index.js"

@@ -18,7 +18,11 @@ export function createSnapshotEvents<T>(): SnapshotEvents<T> {
 
     async emit(event) {
       for (const listener of [...listeners]) {
-        await listener(event);
+        try {
+          await listener(event);
+        } catch {
+          continue;
+        }
       }
     },
   };

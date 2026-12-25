@@ -121,20 +121,15 @@ Use device-local settings for non-backup configuration; keep backupable records 
 
 ## 5. Backup and restore (`@branz/local-first/backup`)
 
-### App-owned snapshot module
+### App-owned snapshot policy with package lifecycle
 
-Define the app's snapshot wire shape/version and a Snapshot module (twig.log: `core/snapshot/snapshot.ts`) exposing:
+Build the Snapshot module with `createSnapshotEngine` from `@branz/local-first/snapshot` (boilerplate and twig.log: `core/snapshot/snapshot.ts`). The app owns the wire shape and policy callbacks; the engine owns lifecycle scaffolding:
 
-- `exportLocal()`: read full local data and stamp `exportedAt` from the clock.
-- `validate(raw)`: parse with the app snapshot schema; throw an app error on failure.
-- `normalize(snapshot)`: repair/migrate old backups.
-- `equal(a, b)`: compare only record versions, ignoring export timestamps/secrets.
-- `keyPolicy.forTransport(snapshot, transport)`: strip app secret fields only when `transport.carriesSecrets === false`, without mutating the input.
-- `stage(raw)`: validate + normalize and return data needed for confirmation UI.
-- `replace(snapshot)`: user restore (`dirty: true`).
-- `reconcile(local, remote)`: app merge policy (e.g., union by id/newest `updatedAt`, remap duplicate keys, tombstones win).
-- `apply(snapshot, { dirty })`: normalize, transactional write, report outcome, emit awaited applied event.
-- `subscribe(listener)`: use `createSnapshotEvents<AppliedEvent>()` from the package.
+- Engine: `exportLocal` timestamping via `clock.nextTimestamp()`, `validate`/`normalize` orchestration, optional `validationCeiling` context (`{ now }`), `stage` parsing, `apply` write → outcome → event → notification ordering, isolated applied-event listeners, and subscriptions.
+- App callbacks: `parse` (schema parse + app error), `normalize`, `exportLocal(exportedAt)` wire shape, `replaceLocal(snapshot, { origin })`, `equal`, `reconcile`, `forTransport` secret projection, `stage` payload/counts/diff/warnings, `outcome`, `event`, and optional `writeOrigin` mapping (defaults to `'remote'`).
+- Boilerplate uses `validationCeiling` with `storage.clock.nextTimestamp()`, remote-origin writes, item counts/changes/warnings, and `apply` for restore.
+- Twig.log uses `writeOrigin` to map `{ dirty }` to `'local' | 'remote'`, extends `keyPolicy` with `hasKey`, and keeps its person/log/catalog merge and normalization policy in the app.
+- `createSnapshotEvents` now lives in `@branz/local-first/snapshot` and is re-exported from `@branz/local-first/backup`; `emit` awaits listeners in order and isolates listener failures.
 
 Session decision: the package intentionally has no merge helper. Reconciliation and secret policy are app logic.
 
