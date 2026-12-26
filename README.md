@@ -1,3 +1,6 @@
+> [!WARNING]
+> Slop warning - playing with agents.
+
 # @branz/local-first
 
 Framework-agnostic primitives for local-first browser apps: typed IndexedDB storage, key-value settings, snapshot lifecycle, and backup transports.
