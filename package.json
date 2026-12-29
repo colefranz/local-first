@@ -1,7 +1,7 @@
 {
   "name": "@branz/local-first",
-  "version": "0.2.0",
-  "description": "Framework-agnostic storage, settings, snapshot lifecycle, restore, and backup primitives for local-first browser apps.",
+  "version": "0.3.0",
+  "description": "Framework-agnostic storage, settings, snapshot lifecycle, restore, backup, sync, and Gist primitives for local-first browser apps.",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
@@ -35,6 +35,14 @@
     "./backup": {
       "types": "./dist/backup/index.d.ts",
       "default": "./dist/backup/index.js"
+    },
+    "./sync": {
+      "types": "./dist/sync/index.d.ts",
+      "default": "./dist/sync/index.js"
+    },
+    "./gist": {
+      "types": "./dist/gist/index.d.ts",
+      "default": "./dist/gist/index.js"
     }
   },
   "scripts": {

@@ -11,7 +11,7 @@ Status: hardening complete and released as `0.2.0`. Consumed by twig.log and the
 
 ## Non-goals
 
-- Moving app domain schemas, merge rules, secret policy, sync, or auth into the package.
+- Moving app domain schemas, merge rules, secret policy, credential persistence, UI, or auth flows into the package. (Sync orchestration and the optional Gist transport are package mechanisms as of `0.3.0`.)
 - Adding React, Next.js, or Zod dependencies to the core package.
 
 ## 1. Distribution and repository hygiene

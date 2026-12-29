@@ -1,6 +1,6 @@
 # Integrating `@branz/local-first`
 
-Minimal copy-paste setup for a local-first browser app. The app owns domain schemas, records, keys, messages, merge rules, secret policy, sync, and auth. The package owns storage, settings, snapshot lifecycle, restore state, and backup transport mechanisms.
+Minimal copy-paste setup for a local-first browser app. The app owns domain schemas, records, keys, messages, merge rules, secret policy, credential storage, and auth/UI flows. The package owns storage, settings, snapshot lifecycle, restore state, backup transport mechanisms, sync orchestration, and an optional Gist transport.
 
 Reference implementations: [boilerplate](https://github.com/colefranz/boilerplate) and [twig.log](https://github.com/colefranz/twig.log).
 
@@ -9,14 +9,14 @@ Reference implementations: [boilerplate](https://github.com/colefranz/boilerplat
 Consume the tarball attached to the package's GitHub release tag:
 
 ```json
-"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/0.2.0/branz-local-first-0.2.0.tgz"
+"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/0.3.0/branz-local-first-0.3.0.tgz"
 ```
 
 Use the matching release version in the URL when upgrading. The tarball already contains the built `dist/`.
 
 In an app workspace, build any app contracts package before the app. Reference: `boilerplate` root `package.json`, `apps/web/package.json`, and `.github/workflows/deploy-pages.yml`.
 
-Keep the package free of React, Next, Zod, app names, store names, storage keys, user-facing messages, and merge/secret policies.
+Keep the package free of React, Next, Zod, app names, store names, storage keys, credential persistence, user-facing messages, and merge/secret policies.
 
 ## 2. Minimal setup
 
@@ -206,18 +206,70 @@ settings.write({ enabled: true });
 - `createLocalStorageKeyValue` throws `SettingsError('storage-unavailable')` when storage is missing or blocked; catch `SettingsError` and map its `reason` to app messages.
 - `createJsonSettings` returns fallback for missing/malformed values and propagates storage failures; subscribable stores expose `settings.subscribe(listener)`.
 
+### 2.6 Add snapshot sync and an optional Gist remote
+
+```ts
+import type { StorageSnapshot } from "../contracts";
+import {
+  createSnapshotSyncSession,
+  type SnapshotSyncPort,
+} from "@branz/local-first/sync";
+import {
+  createGistRemote,
+  verifyGistToken,
+  type GistRemoteOptions,
+} from "@branz/local-first/gist";
+import { snapshots } from "./snapshot";
+
+const port: SnapshotSyncPort<StorageSnapshot> = {
+  exportLocal: () => snapshots.exportLocal(),
+  validate: (value) => snapshots.validate(value),
+  normalize: (value) => snapshots.normalize(value),
+  equal: (left, right) => snapshots.equal(left, right),
+  reconcile: (local, remote) => snapshots.reconcile(local, remote),
+  projectForTransport: (value, capability) =>
+    snapshots.keyPolicy.forTransport(value, capability),
+  applyRemote: async (value) => {
+    await snapshots.apply(value);
+  },
+};
+
+const remoteOptions: GistRemoteOptions = {
+  token: appOwnedConnection.token,
+  fileName: "my-app-snapshot.json",
+  description: "My app snapshot",
+  gistId: appOwnedConnection.gistId,
+  onGistId: (gistId) => appOwnedConnectionStore.saveGistId(gistId),
+};
+
+const sync = createSnapshotSyncSession({
+  snapshot: port,
+  remote: createGistRemote(remoteOptions),
+});
+sync.subscribe(renderSyncState);
+sync.start();
+```
+
+- The app supplies the snapshot port: validation, normalization, equality, `reconcile(local, remote)`, transport projection, and remote-origin apply. The package session never inspects record shapes.
+- `start()` performs one catch-up: read the remote, validate/normalize it, orient it through `carriesSecrets`, merge with local data, write only transport-visible differences, then apply merged data with `applyRemote`. After catch-up, only local-origin writes trigger debounced pushes.
+- Failed catch-up never pushes. Failed pushes retain pending state and `retry()` retries only that push. `dispose()` invalidates late async results.
+- `verifyGistToken` and `createGistRemote` take the token as a caller-supplied argument. The app owns token storage, connect/disconnect UI, online/retry wiring, and all user-facing messages; the package never reads browser storage or environment credentials.
+- Store fresh installs of the package at the matching release version. Apps own React bindings, connection controllers, and any custom remote adapters.
+
 ## 3. App wiring checklist
 
 1. Build one database, storage module, and snapshot engine per app runtime.
 2. Expose them through one provider; create the restore controller per mounted flow with `useMemo` and dispose on unmount.
 3. Subscribe once to snapshot applied events for cache invalidation and secret refresh.
 4. Refresh caches on storage `onWrite` only when `event.origin === 'local'`.
-5. Keep merge, normalization, secret projection, sync scheduling, auth, and all user-facing messages in the app.
+5. Keep merge, normalization, secret projection, credential storage, sync controller wiring, and all user-facing messages in the app.
 6. Keep app tests around schema fixtures, transaction atomicity, key preservation, `onWrite`, and restore/apply behavior; keep package mechanism tests in the package.
 
-## 4. Optional cloud sync (app-owned)
+## 4. Optional cloud sync
 
-Twig.log keeps sync outside the package: `core/sync` orchestrates debounce/online retry, dirty generation, connection metadata, and remote-newer checks through the app Snapshot module and a raw transport. User restores write with `origin: 'local'` / `dirty: true`; remote applies write with `origin: 'remote'` / `dirty: false` to avoid upload loops. The package has no sync, auth, or Gist code.
+`@branz/local-first/sync` owns catch-up-once, debounced push, retry, and pending-state mechanics. `@branz/local-first/gist` is an optional token-injected remote for GitHub Gists. Apps still own snapshot schemas, merge rules, secret policy, credential persistence, credential UI, messages, and the browser lifecycle that creates a session on startup and disposes it on unmount.
+
+Remote-origin applies use the snapshot engine's remote write origin, so storage write listeners only forward `origin === 'local'` changes to the sync session and remote applies do not trigger upload loops.
 
 ## 5. Verification
 

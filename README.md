@@ -3,16 +3,16 @@
 
 # @branz/local-first
 
-Framework-agnostic primitives for local-first browser apps: typed IndexedDB storage, key-value settings, snapshot lifecycle, and backup transports.
+Framework-agnostic primitives for local-first browser apps: typed IndexedDB storage, key-value settings, snapshot lifecycle, backup transports, sync orchestration, and an optional Gist transport.
 
-The package contains mechanisms only. It has no app schemas, domain records, field names, merge rules, or secret policy. Apps supply schemas, codecs, reconciliation, and redaction through callbacks.
+The package contains mechanisms only. It has no app schemas, domain records, field names, merge rules, secret policy, credential storage, or user-facing messages. Apps supply schemas, codecs, reconciliation, redaction, token persistence, and UI through callbacks and adapters.
 
 ## Install
 
 Consume the tarball attached to the matching GitHub release; the tarball already contains the built `dist/`:
 
 ```json
-"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/0.2.0/branz-local-first-0.2.0.tgz"
+"@branz/local-first": "https://github.com/colefranz/local-first/releases/download/0.3.0/branz-local-first-0.3.0.tgz"
 ```
 
 ## Entry points
@@ -22,6 +22,8 @@ import { ... } from '@branz/local-first/storage';
 import { ... } from '@branz/local-first/settings';
 import { ... } from '@branz/local-first/snapshot';
 import { ... } from '@branz/local-first/backup';
+import { ... } from '@branz/local-first/sync';
+import { ... } from '@branz/local-first/gist';
 ```
 
 ## Storage
@@ -167,6 +169,68 @@ const applied = await restore.apply();
 - `runStage(readRaw, options)` reads and stages the payload; `apply()` commits the staged restore and resolves `true` only on success, retaining the staged payload on failure for retry. `fail`, `reset`, and `dispose` cover export errors, cancellation, and unmount cleanup.
 - Apps supply all messages and the error-to-message mapper (`errorMessage`); the package exports no default user-facing strings. React adapters stay in apps (boilerplate `hooks/useSnapshotRestore.ts`, twig.log `hooks/useSnapshotRestore.ts`).
 
+## Sync
+
+```ts
+import {
+  createSnapshotSyncSession,
+  type SnapshotSyncPort,
+  type SnapshotSyncRemote,
+} from "@branz/local-first/sync";
+
+const port: SnapshotSyncPort<AppSnapshot> = {
+  exportLocal: () => snapshots.exportLocal(),
+  validate: (value) => snapshots.validate(value),
+  normalize: (value) => snapshots.normalize(value),
+  equal: (left, right) => snapshots.equal(left, right),
+  reconcile: (local, remote) => snapshots.reconcile(local, remote),
+  projectForTransport: (value, capability) =>
+    snapshots.keyPolicy.forTransport(value, capability),
+  applyRemote: async (value) => {
+    await snapshots.apply(value);
+  },
+};
+
+const remote: SnapshotSyncRemote<AppSnapshot> = {
+  carriesSecrets: false,
+  read: () => remoteReader.readRaw(),
+  write: (snapshot) => remoteWriter.writeRaw(snapshot),
+};
+
+const sync = createSnapshotSyncSession({
+  snapshot: port,
+  remote,
+  debounceMs: 500,
+});
+sync.subscribe(render);
+sync.start();
+```
+
+- `createSnapshotSyncSession` performs one catch-up read when started, validates and normalizes the remote, merges it with local data through the app's `reconcile(local, remote)`, writes only transport-visible differences, and applies merged data through `applyRemote`.
+- After catch-up succeeds, local changes only push (debounced and serialized) until the session is recreated or disposed. A failed catch-up never falls through to pushing, and failed pushes are retried by calling `retry()` without reading the remote.
+- `carriesSecrets` controls transport projection through the app's `keyPolicy`; local-only fields do not cause repeated uploads. The package never reads or stores credentials.
+- Apps own snapshot shapes, merge rules, secret policy, credential storage, connectivity retry triggers, and all messages.
+
+## Gist
+
+```ts
+import { createGistRemote, verifyGistToken } from "@branz/local-first/gist";
+
+await verifyGistToken(token);
+const remote = createGistRemote({
+  token,
+  fileName: "my-app-snapshot.json",
+  description: "My app snapshot",
+  gistId: storedGistId,
+  onGistId: (gistId) => saveGistId(gistId),
+});
+```
+
+- `verifyGistToken` performs one authenticated GitHub request and throws `GistError` with a typed `reason` on failure.
+- `createGistRemote` implements `SnapshotSyncRemote`: it discovers or creates an unlisted Gist, updates the file by name, follows `raw_url` for truncated content, and returns parsed JSON.
+- Tokens are caller-supplied arguments only. The adapter never accesses browser storage, environment variables, or app code for credentials, and never logs them.
+- `GistError` exposes `reason` (`auth`, `network`, `request`, `invalid-response`, `invalid-json`) and optional `status`; apps map those to their own messages and reconnect flows.
+
 ## Backup
 
 ```ts
@@ -210,6 +274,6 @@ const transport = createClipboardTransport({
 - `createSnapshotEvents` provides awaited applied-event subscriptions.
 - Transport failures throw `BackupError` with a typed `reason` (`invalid-transfer-code`, `clipboard-*`, `file-read`, `invalid-json`, `file-write`), the app-supplied message, and the underlying `cause` when available. Apps supply all user-facing messages; the package exports no default message strings.
 
-Backup schema validation, normalization, merge/reconciliation, redaction, sync, and transport auth stay in the app.
+Backup schema validation, normalization, merge/reconciliation, redaction, credential persistence, user-facing messages, and auth/UI flows stay in the app. Sync orchestration and the optional Gist transport are available from the package; apps supply the snapshot port and connection lifecycle.
 
 See [INTEGRATION.md](./INTEGRATION.md) for the full app-wiring recipe and twig.log reference paths.
